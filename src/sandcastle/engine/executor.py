@@ -4675,21 +4675,32 @@ async def _execute_composio_step(
                 duration_seconds=time.monotonic() - started_at,
             )
 
-        # Build request payload
-        payload: dict = {"actionName": action, "input": params}
+        # Composio v3: execution moved from a body-addressed
+        # POST /v2/actions/execute to POST /v3/tools/execute/{tool_slug},
+        # "input" became "arguments", and connectedAccountId became
+        # connected_account_id. The v2 endpoint this step used until 0.48 is
+        # dead - the request shape mirrors tools/connectors/composio.mjs so
+        # the step type and the connector cannot drift apart silently again.
+        from urllib.parse import quote
+
+        base_url = os.environ.get(
+            "TOOL_COMPOSIO_BASE_URL", "https://backend.composio.dev/api/v3"
+        )
+        payload: dict = {"arguments": params}
         if cfg.connected_account_id:
-            payload["connectedAccountId"] = resolve_templates(
+            payload["connected_account_id"] = resolve_templates(
                 cfg.connected_account_id, context,
             )
-        if cfg.app:
-            payload["appName"] = resolve_templates(cfg.app, context)
+        user_id = os.environ.get("TOOL_COMPOSIO_USER_ID", "")
+        if user_id:
+            payload["user_id"] = user_id
 
         async with httpx.AsyncClient(timeout=step.timeout) as client:
             resp = await client.post(
-                "https://backend.composio.dev/api/v2/actions/execute",
+                f"{base_url}/tools/execute/{quote(action, safe='')}",
                 json=payload,
                 headers={
-                    "X-API-Key": api_key,
+                    "x-api-key": api_key,
                     "Content-Type": "application/json",
                 },
             )
@@ -4698,15 +4709,13 @@ async def _execute_composio_step(
 
         duration = time.monotonic() - started_at
 
-        # Extract output from Composio response
+        # v3 reports tool-level failure in the envelope, not the HTTP status.
         output = result_data.get("data", result_data)
         status = "completed"
         error = None
-
-        # Check Composio-level errors
-        if result_data.get("error"):
+        if result_data.get("successful") is False or result_data.get("error"):
             status = "failed"
-            error = str(result_data["error"])
+            error = str(result_data.get("error") or "execution failed")
 
         return StepResult(
             step_id=step.id,

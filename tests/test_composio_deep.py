@@ -662,7 +662,10 @@ class TestExecutor:
         mock_response.json.return_value = {"data": {"id": 1}}
         mock_response.raise_for_status = MagicMock()
 
+        captured_url = {}
+
         async def mock_post(url, json=None, headers=None):
+            captured_url["url"] = url
             captured_payload.update(json or {})
             captured_headers.update(headers or {})
             return mock_response
@@ -677,11 +680,14 @@ class TestExecutor:
 
                 await _execute_composio_step(step, ctx)
 
-        assert captured_payload["actionName"] == "github_create_issue"
-        assert captured_payload["input"] == {"title": "Bug", "body": "Details"}
-        assert captured_payload["connectedAccountId"] == "acc-42"
-        assert captured_payload["appName"] == "github"
-        assert captured_headers["X-API-Key"] == "my-api-key"
+        # The v3 contract: slug in the URL, arguments in the body. The old
+        # assertions here pinned the v2 shape whose endpoint is dead - the
+        # same encode-the-bug pattern the 0.45 gate tests had.
+        assert captured_url["url"].endswith("/tools/execute/github_create_issue")
+        assert captured_payload["arguments"] == {"title": "Bug", "body": "Details"}
+        assert captured_payload["connected_account_id"] == "acc-42"
+        assert "actionName" not in captured_payload
+        assert captured_headers["x-api-key"] == "my-api-key"
 
     @pytest.mark.asyncio
     async def test_template_resolution_in_executor(self):
@@ -724,8 +730,8 @@ class TestExecutor:
 
                 await _execute_composio_step(step, ctx)
 
-        assert "resolved@test.com" in captured_payload["input"]["to"]
-        assert "The email body text" in captured_payload["input"]["body"]
+        assert "resolved@test.com" in captured_payload["arguments"]["to"]
+        assert "The email body text" in captured_payload["arguments"]["body"]
 
     @pytest.mark.asyncio
     async def test_no_connected_account_omitted(self):
