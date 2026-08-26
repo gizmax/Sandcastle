@@ -1,99 +1,63 @@
 /**
- * MongoDB Atlas connector - query and manage documents via Data API.
- * Dual-mode: importable functions + CLI dispatch.
+ * MongoDB connector - RETIRED in 0.48.
  *
- * Credentials: TOOL_MONGODB_URI (cluster/dataSource name),
- *              TOOL_MONGODB_API_KEY (Data API key)
+ * ---------------------------------------------------------------------------
+ * WHY THIS IS RETIRED
+ *
+ * Every function below was written against the MongoDB Atlas Data API
+ * (https://data.mongodb-api.com/app/data-api/endpoint/data/v1). MongoDB
+ * deprecated that API together with the whole Atlas App Services platform and
+ * shut it down on 2025-09-30. The host no longer serves the endpoints, so the
+ * connector could not have worked at any point after that date regardless of
+ * configuration. There is no drop-in HTTP replacement: MongoDB's guidance is to
+ * talk to the cluster with a real driver.
+ *
+ * WHAT REVIVING IT TAKES
+ *
+ * Rewrite against the `mongodb` npm driver (MongoClient over a mongodb+srv://
+ * connection string) and change the credential contract from
+ * TOOL_MONGODB_URI + TOOL_MONGODB_API_KEY to a single connection-string
+ * secret. That adds a runtime npm dependency, which the connector layer has so
+ * far avoided everywhere except browser.mjs (playwright), so it is a deliberate
+ * decision rather than a mechanical port. The original Data API implementation
+ * is preserved in git history at the commit that introduced this header.
+ *
+ * The functions are kept, with their original signatures, so that a workflow
+ * referencing mongodb fails with the explanation below instead of "unknown
+ * tool" or a confusing network error mid-run.
+ * ---------------------------------------------------------------------------
  */
 
-const DATA_SOURCE = process.env.TOOL_MONGODB_URI || "";
-const API_KEY = process.env.TOOL_MONGODB_API_KEY || "";
-const BASE = "https://data.mongodb-api.com/app/data-api/endpoint/data/v1";
+const UNAVAILABLE =
+  "connector 'mongodb' is unavailable: it targets the MongoDB Atlas Data API, "
+  + "which MongoDB shut down on 2025-09-30 along with Atlas App Services. "
+  + "Reviving it requires a rewrite onto the mongodb npm driver; "
+  + "see docs/design/048-connectors.md";
 
-async function api(path, method = "POST", body = null) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
-  const opts = {
-    method,
-    headers: {
-      "api-key": API_KEY,
-      "Content-Type": "application/json",
-    },
-    signal: controller.signal,
-  };
-  if (body) opts.body = JSON.stringify(body);
-  try {
-    const resp = await fetch(`${BASE}${path}`, opts);
-    if (!resp.ok) {
-      const text = await resp.text();
-      throw new Error(`MongoDB API ${resp.status}: ${text.slice(0, 500)}`);
-    }
-    return resp.json();
-  } finally {
-    clearTimeout(timer);
-  }
+// Throws at call time, never at import time: CI imports every connector module
+// to catch structural breakage, and that check must stay green.
+function unavailable() {
+  throw new Error(UNAVAILABLE);
 }
 
-export async function find_documents(database, collection, filter = {}, limit = 20) {
-  const parsedFilter = typeof filter === "string" ? JSON.parse(filter) : filter;
-  const data = await api("/action/find", "POST", {
-    dataSource: DATA_SOURCE,
-    database,
-    collection,
-    filter: parsedFilter,
-    limit: Number(limit),
-  });
-  return data.documents;
+export async function find_documents(_database, _collection, _filter = {}, _limit = 20) {
+  unavailable();
 }
 
-export async function insert_document(database, collection, document) {
-  const parsedDoc = typeof document === "string" ? JSON.parse(document) : document;
-  const data = await api("/action/insertOne", "POST", {
-    dataSource: DATA_SOURCE,
-    database,
-    collection,
-    document: parsedDoc,
-  });
-  return { insertedId: data.insertedId };
+export async function insert_document(_database, _collection, _document) {
+  unavailable();
 }
 
-export async function update_document(database, collection, filter, update) {
-  const parsedFilter = typeof filter === "string" ? JSON.parse(filter) : filter;
-  const parsedUpdate = typeof update === "string" ? JSON.parse(update) : update;
-  const data = await api("/action/updateMany", "POST", {
-    dataSource: DATA_SOURCE,
-    database,
-    collection,
-    filter: parsedFilter,
-    update: parsedUpdate,
-  });
-  return { matchedCount: data.matchedCount, modifiedCount: data.modifiedCount };
+export async function update_document(_database, _collection, _filter, _update) {
+  unavailable();
 }
 
-export async function aggregate(database, collection, pipeline) {
-  const parsedPipeline = typeof pipeline === "string" ? JSON.parse(pipeline) : pipeline;
-  const data = await api("/action/aggregate", "POST", {
-    dataSource: DATA_SOURCE,
-    database,
-    collection,
-    pipeline: parsedPipeline,
-  });
-  return data.documents;
+export async function aggregate(_database, _collection, _pipeline) {
+  unavailable();
 }
 
 // CLI dispatch
 if (process.argv[1]?.endsWith("mongodb.mjs")) {
-  const [fn, ...args] = process.argv.slice(2);
-  const dispatch = { find_documents, insert_document, update_document, aggregate };
-  if (!dispatch[fn]) {
-    console.error(`Usage: node mongodb.mjs <find_documents|insert_document|update_document|aggregate> [args...]`);
-    process.exit(1);
-  }
-  try {
-    const result = await dispatch[fn](...args);
-    console.log(JSON.stringify(result, null, 2));
-  } catch (err) {
-    console.error(`Error: ${err.message}`);
-    process.exit(1);
-  }
+  console.error(`Error: ${UNAVAILABLE}`);
+  process.exit(1);
 }

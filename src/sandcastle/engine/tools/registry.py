@@ -37,6 +37,16 @@ class ToolDefinition:
     # Alternative complete credential sets. A tool is configured when either
     # every primary credential above or every credential in one group is set.
     alternative_credential_env_vars: list[list[str]] = field(default_factory=list)
+    # Set when the upstream product this connector targets is gone and the
+    # connector cannot work at any configuration. The entry is kept so that a
+    # workflow naming the tool fails with this reason instead of "unknown tool",
+    # but it is excluded from the advertised connector count. The connector file
+    # itself raises the same message at call time.
+    retired_reason: str = ""
+
+    @property
+    def retired(self) -> bool:
+        return bool(self.retired_reason)
 
 
 # ---------------------------------------------------------------------------
@@ -148,8 +158,15 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
                         "jql": {"type": "string", "description": "JQL query string"},
                         "max_results": {
                             "type": "integer",
-                            "description": "Max results",
+                            "description": "Max results per page",
                             "default": 20,
+                        },
+                        "next_page_token": {
+                            "type": "string",
+                            "description": (
+                                "Pagination token from a previous response's "
+                                "nextPageToken (the /search/jql endpoint has no startAt)"
+                            ),
                         },
                     },
                     "required": ["jql"],
@@ -844,18 +861,29 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
                 },
             ),
         ],
+        # The SQL API takes a bearer token, never username/password. Primary set
+        # is a programmatic access token; the alternative is key-pair JWT auth.
         credential_env_vars=[
             "TOOL_SNOWFLAKE_ACCOUNT",
             "TOOL_SNOWFLAKE_USERNAME",
-            "TOOL_SNOWFLAKE_PASSWORD",
             "TOOL_SNOWFLAKE_WAREHOUSE",
+            "TOOL_SNOWFLAKE_PAT",
         ],
+        alternative_credential_env_vars=[
+            [
+                "TOOL_SNOWFLAKE_ACCOUNT",
+                "TOOL_SNOWFLAKE_USERNAME",
+                "TOOL_SNOWFLAKE_WAREHOUSE",
+                "TOOL_SNOWFLAKE_PRIVATE_KEY",
+            ],
+        ],
+        optional_credential_env_vars=["TOOL_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"],
         connector_file="snowflake.mjs",
         icon="snowflake",
     ),
     "mongodb": ToolDefinition(
         name="mongodb",
-        description="Query, insert, update, and aggregate documents in MongoDB via Atlas Data API",
+        description="RETIRED - MongoDB via the Atlas Data API, which MongoDB shut down in 2025",
         category="data",
         functions=[
             ToolFunction(
@@ -923,6 +951,11 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
         credential_env_vars=["TOOL_MONGODB_URI", "TOOL_MONGODB_API_KEY"],
         connector_file="mongodb.mjs",
         icon="mongodb",
+        retired_reason=(
+            "it targets the MongoDB Atlas Data API, which MongoDB shut down on "
+            "2025-09-30 along with Atlas App Services. Reviving it requires a "
+            "rewrite onto the mongodb npm driver; see docs/design/048-connectors.md"
+        ),
     ),
     "stripe": ToolDefinition(
         name="stripe",
@@ -3348,6 +3381,7 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
         ],
         credential_env_vars=["TOOL_COMPOSIO_API_KEY"],
+        optional_credential_env_vars=["TOOL_COMPOSIO_USER_ID"],
         connector_file="composio.mjs",
         icon="composio",
     ),
@@ -3727,13 +3761,27 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
     ),
 }
 
-# All known tool names (for YAML validation)
+# All known tool names (for YAML validation). Retired tools stay in here on
+# purpose: naming one must produce its retirement reason, not "unknown tool".
 KNOWN_TOOLS = frozenset(TOOL_REGISTRY.keys())
+
+# Tools that still work. This is the number to advertise - RETIRED_TOOLS are
+# shipped only so that referencing them fails with an explanation.
+RETIRED_TOOLS = frozenset(
+    name for name, t in TOOL_REGISTRY.items() if t.retired
+)
+ACTIVE_TOOLS = frozenset(TOOL_REGISTRY.keys()) - RETIRED_TOOLS
 
 # Valid tool categories (for API validation)
 VALID_CATEGORIES = frozenset(
     {t.category for t in TOOL_REGISTRY.values()}
 )
+
+
+def retired_reason(name: str) -> str:
+    """Return the retirement reason for a tool, or "" if it is active."""
+    tool = TOOL_REGISTRY.get(name)
+    return tool.retired_reason if tool else ""
 
 # Connection name validation: alphanumeric, hyphens, underscores only
 import re as _re  # noqa: E402

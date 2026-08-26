@@ -2,7 +2,7 @@
 
 > You write YAML. Sandcastle ships AI to production. Any model, any provider, zero lock-in. Sandcastle is a source-available, provider-neutral workflow orchestrator for AI agents: define a workflow once in YAML, and it runs on any of 7 model providers with automatic failover. The workflow is the asset; the model is swappable plumbing.
 
-Sandcastle turns a YAML file into a production AI pipeline. A workflow is a DAG of typed steps. The load-bearing decisions live in deterministic code or in cross-provider patterns (race failover, multi-provider consensus, two-judge gates), so swapping or losing a provider never changes the outcome. It ships with 283 templates - 248 built in plus 35 contributed, 27 step types, 64 system connectors, a vision-judge self-healing pattern for media, EU AI Act compliance mode, a SHA-256 audit chain, per-step data-residency enforcement, a React dashboard, and a CLI.
+Sandcastle turns a YAML file into a production AI pipeline. A workflow is a DAG of typed steps. The load-bearing decisions live in deterministic code or in cross-provider patterns (race failover, multi-provider consensus, two-judge gates), so swapping or losing a provider never changes the outcome. It ships with 283 templates - 248 built in plus 35 contributed, 27 step types, 63 system connectors, a vision-judge self-healing pattern for media, EU AI Act compliance mode, a SHA-256 audit chain, per-step data-residency enforcement, a React dashboard, and a CLI.
 
 Install: `pip install sandcastle-ai`. CLI: `sandcastle serve` then `sandcastle run <workflow.yaml>`.
 
@@ -25,6 +25,6 @@ Install: `pip install sandcastle-ai`. CLI: `sandcastle serve` then `sandcastle r
 
 ## Optional
 
-- [Connectors](https://github.com/gizmax/Sandcastle): 64 integrations reachable from `http`/`tool`/`notify` steps, including slack, postgresql, snowflake, stripe, github, jira, salesforce, datadog, pagerduty, docusign, s3, qdrant, pinecone.
+- [Connectors](https://github.com/gizmax/Sandcastle): 63 integrations reachable from `http`/`tool`/`notify` steps, including slack, postgresql, snowflake, stripe, github, jira, salesforce, datadog, pagerduty, docusign, s3, qdrant, pinecone.
 - [Compliance](https://sandcastle-ai.eu/eu-ai-act/): EU AI Act mode, audit hash chain, PII redaction, data-residency routing.
 - [LangGraph alternative](https://sandcastle-ai.eu/langgraph-alternative/): For teams already running LangGraph - what the framework does not cover (schedules, budget ceilings, cost per step, audit trail), and four cases where staying on LangGraph is the right call.

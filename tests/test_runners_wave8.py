@@ -803,10 +803,17 @@ class TestConnectorURLConstruction:
         assert "Basic" in src
         assert 'Buffer.from(SECRET_KEY + ":").toString("base64")' in src
 
-    def test_jira_encodes_jql(self):
-        """JQL in search_issues should be URL-encoded."""
+    def test_jira_sends_jql_in_a_post_body(self):
+        """JQL is no longer URL-encoded because it is no longer in a URL.
+
+        Atlassian removed GET /rest/api/3/search (410 Gone). The replacement,
+        POST /rest/api/3/search/jql, carries JQL in a JSON body, so encoding it
+        for a query string would be wrong. Request shape is asserted properly in
+        tests/test_connectors_048.py; this only guards the old form's return.
+        """
         src = _read(os.path.join(CONNECTORS, "jira.mjs"))
-        assert "encodeURIComponent(jql)" in src
+        assert "/search/jql" in src
+        assert "encodeURIComponent(jql)" not in src
 
     def test_salesforce_encodes_soql(self):
         """SOQL in query should be URL-encoded."""
@@ -897,20 +904,31 @@ class TestWebhookConnector:
 
 
 class TestMongoDBConnector:
-    """Validate MongoDB connector patterns."""
+    """MongoDB was retired in 0.48; it has no transport left to validate.
 
-    def test_has_timeout(self):
-        src = _read(os.path.join(CONNECTORS, "mongodb.mjs"))
-        assert "AbortController" in src
+    The connector targeted the Atlas Data API, which MongoDB shut down on
+    2025-09-30. There is no request to time out, no filter to parse, and no
+    result set to limit - so the old pattern checks here were asserting the
+    shape of code that could not run. Behaviour is covered in
+    tests/test_connectors_048.py::TestMongodbRetired.
+    """
 
-    def test_parses_string_filter(self):
-        """Filter should be parsed from string if needed."""
+    def test_is_retired_with_a_documented_reason(self):
         src = _read(os.path.join(CONNECTORS, "mongodb.mjs"))
-        assert "JSON.parse(filter)" in src
+        assert "RETIRED" in src
+        assert "connector 'mongodb' is unavailable" in src
 
-    def test_limits_results(self):
+    def test_makes_no_network_calls(self):
+        """The dead endpoint may still be named in the header comment that
+        explains the retirement, but nothing may still call it."""
         src = _read(os.path.join(CONNECTORS, "mongodb.mjs"))
-        assert "limit" in src
+        assert "fetch(" not in src
+        assert "await fetch" not in src
+
+    def test_registry_marks_it_retired(self):
+        from sandcastle.engine.tools.registry import TOOL_REGISTRY
+
+        assert TOOL_REGISTRY["mongodb"].retired
 
 
 # ===========================================================================
