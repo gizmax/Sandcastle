@@ -2053,4 +2053,4 @@ class TestComposioStepExecution:
             # Check that the post was called with resolved params
             call_args = mock_client.post.call_args
             payload = call_args.kwargs.get("json") or call_args[1].get("json")
-            assert payload["input"]["to"] == "test@example.com"
+            assert payload["arguments"]["to"] == "test@example.com"

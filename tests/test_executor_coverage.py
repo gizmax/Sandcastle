@@ -874,7 +874,7 @@ class TestComposioStep:
 
     @pytest.mark.asyncio
     async def test_with_connected_account_and_app(self):
-        """Composio step passes connectedAccountId and appName when configured."""
+        """Composio step passes connected_account_id in the v3 payload."""
         from sandcastle.engine.executor import _execute_composio_step
         s = step(
             id="composio_full",
@@ -903,8 +903,9 @@ class TestComposioStep:
 
         assert result.status == "completed"
         call_payload = mock_client.post.call_args[1]["json"]
-        assert call_payload["connectedAccountId"] == "acct-123"
-        assert call_payload["appName"] == "github"
+        # v3 contract: snake_case account id, app name lives in the tool slug
+        assert call_payload["connected_account_id"] == "acct-123"
+        assert "appName" not in call_payload
 
 
 # ===========================================================================
