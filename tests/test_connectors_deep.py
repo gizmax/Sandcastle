@@ -11,7 +11,10 @@ Tests cover:
  7. Connector JS syntax - node --check on each .mjs file
  8. Description quality - non-empty descriptions under 200 chars
  9. Duplicate detection - no two tools share name or connector_file
-10. Total connector count - registry has 62 entries (58 + 5 new - 1 util = 62)
+10. Total connector count - registry entries vs .mjs files on disk
+
+Note: the registry count here includes retired connectors. The advertised
+count (ACTIVE_TOOLS) is asserted in tests/test_connectors_048.py.
 """
 
 from __future__ import annotations
@@ -475,8 +478,12 @@ class TestDuplicateDetection:
 # ---------------------------------------------------------------------------
 
 class TestTotalConnectorCount:
-    EXPECTED_REGISTRY_COUNT = 64  # 63 + websearch (keyless free web search)
-    EXPECTED_MJS_ON_DISK = 65    # 64 + websearch.mjs
+    # Registry entries include retired connectors: they stay registered so that
+    # naming one yields its retirement reason instead of "unknown tool". The
+    # number that goes in README/site/llms.txt is ACTIVE_TOOLS, asserted in
+    # tests/test_connectors_048.py, and it is smaller than this one.
+    EXPECTED_REGISTRY_COUNT = 64  # 63 active + 1 retired (mongodb)
+    EXPECTED_MJS_ON_DISK = 65    # 64 registered + connector-utils.mjs
 
     def test_registry_has_expected_count(self):
         """TOOL_REGISTRY must have exactly 64 entries."""

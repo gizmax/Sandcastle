@@ -2,13 +2,48 @@
  * Microsoft Teams connector - send messages via incoming webhook.
  * Dual-mode: importable functions + CLI dispatch.
  *
+ * Targets Power Automate "Workflows" webhooks, which expect an Adaptive Card
+ * wrapped in a message envelope. The Office 365 connector webhooks this format
+ * also served (*.webhook.office.com) were retired by Microsoft; those URLs are
+ * rejected below rather than posted to, because they fail as an opaque 4xx.
+ *
  * Credentials: TOOL_TEAMS_WEBHOOK_URL
  */
 
 const WEBHOOK_URL = process.env.TOOL_TEAMS_WEBHOOK_URL || "";
 
+// Hosts that served the retired Office 365 connector webhooks.
+const RETIRED_WEBHOOK_HOSTS = ["webhook.office.com", "outlook.office.com", "outlook.office365.com"];
+
+function validateWebhookUrl(raw) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error("TOOL_TEAMS_WEBHOOK_URL is not a valid URL");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(
+      `TOOL_TEAMS_WEBHOOK_URL must be https, got '${parsed.protocol}'`,
+    );
+  }
+  if (RETIRED_WEBHOOK_HOSTS.some((h) => parsed.hostname.endsWith(h))) {
+    throw new Error(
+      `TOOL_TEAMS_WEBHOOK_URL points at '${parsed.hostname}', an Office 365 connector `
+      + "webhook. Microsoft retired those; create a Workflows webhook in Teams "
+      + "(Workflows app -> 'Post to a channel when a webhook request is received') "
+      + "and use its URL instead.",
+    );
+  }
+  return raw;
+}
+
 export async function send_message(text, title = "") {
   if (!WEBHOOK_URL) throw new Error("TOOL_TEAMS_WEBHOOK_URL is not configured");
+  validateWebhookUrl(WEBHOOK_URL);
+  if (typeof text !== "string" || text.length === 0) {
+    throw new Error("text is required");
+  }
 
   const card = {
     type: "message",

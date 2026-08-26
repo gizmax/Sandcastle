@@ -56,7 +56,7 @@
 - [Pluggable Sandbox Backends](#pluggable-sandbox-backends)
 - [Browser Step - LightPanda & Browserbase](#browser-step---lightpanda--browserbase)
 - [Multi-Provider Model Routing](#multi-provider-model-routing)
-- [64 Built-in Integrations](#64-built-in-integrations)
+- [63 Built-in Integrations](#63-built-in-integrations)
 - [Workflow Engine](#workflow-engine)
 - [26 Step Types](#26-step-types)
 - [Managed Agents](#managed-agents)
@@ -142,7 +142,7 @@ You'll need API keys for your chosen setup:
 
 Or use the `docker` backend (needs Docker installed) or `local` backend (dev only, no sandbox isolation) and skip the E2B key.
 
-Dashboard at `http://localhost:8080`, API at `http://localhost:8080/api`, 248 workflow templates included, 64 integrations ready to connect.
+Dashboard at `http://localhost:8080`, API at `http://localhost:8080/api`, 248 workflow templates included, 63 integrations ready to connect.
 
 Sandcastle auto-detects your environment. No `DATABASE_URL`? It uses SQLite. No `REDIS_URL`? Jobs run in-process. No S3 credentials? Files go to disk. **Same code, same API, same dashboard** - you just add connection strings when you're ready to scale.
 
@@ -647,7 +647,7 @@ Once connected, ask your AI assistant to:
 | **Pluggable sandbox backends** (E2B, Docker, Local, Cloudflare) | Yes |
 | **Multi-provider model routing** (Claude, OpenAI, MiniMax, Google/Gemini, Mistral, Ollama, oMLX) | Yes |
 | **⚡ Spark Mode** — auto-detects NVIDIA DGX Spark, local-inference defaults, $0/run, air-gappable | Yes |
-| **64 built-in integrations** across 11 categories | Yes |
+| **63 built-in integrations** across 11 categories | Yes |
 | **27 step types** (standard, llm, http, code, race, sensor, gate, parse, managed-agent, acp...) | Yes |
 | **Zero-config local mode** | Yes |
 | **DAG workflow orchestration** | Yes |
@@ -852,25 +852,31 @@ for the full list.
 
 ---
 
-## 64 Built-in Integrations
+## 63 Built-in Integrations
 
 <p align="center">
   <img src="docs/screenshots/integrations.png" alt="Integrations" width="720" />
 </p>
 
-Sandcastle ships with 64 zero-config tool connectors across 11 categories. Each integration is a lightweight JavaScript module that agents can call during workflow execution. Named connections let you wire multiple accounts (e.g. "production-slack" vs "staging-slack"), and all credentials are encrypted at rest with Fernet (AES-128-CBC + HMAC-SHA256).
+Sandcastle ships with 63 zero-config tool connectors across 11 categories. Each integration is a lightweight JavaScript module that agents can call during workflow execution. Named connections let you wire multiple accounts (e.g. "production-slack" vs "staging-slack"), and all credentials are encrypted at rest with Fernet (AES-128-CBC + HMAC-SHA256).
 
 | Category | Tools |
 |----------|-------|
 | **Communication** | Slack, Microsoft Teams, Discord, Twilio, SendGrid, Resend, WhatsApp |
 | **Project Management** | Jira, Linear, Notion, Airtable, Google Sheets, Figma |
 | **CRM** | HubSpot, Salesforce, Zendesk, Intercom |
-| **Data** | MongoDB, Snowflake, Supabase, Pinecone, Redis, Database, Google Drive, Qdrant, GCS, Azure Blob |
+| **Data** | Snowflake, Supabase, Pinecone, Redis, Database, Google Drive, Qdrant, GCS, Azure Blob |
 | **ERP** | SAP, ServiceNow, Helios, ABRA |
 | **Payments** | Stripe, Shopify, QuickBooks, Plaid, DocuSign |
 | **AI** | OpenAI, Anthropic, ElevenLabs, Langfuse |
 | **DevOps** | GitHub, AWS S3, Vercel, Cloudflare Workers, Datadog, PagerDuty |
 | **General** | Webhook, Zapier, Calendly, Firecrawl, Tavily, Exa, MCP Bridge, Human Input, Filesystem, Shell, Python Runtime, Code Interpreter, Browser |
+
+**Retired:** `mongodb` was built on the MongoDB Atlas Data API, which MongoDB shut
+down on 2025-09-30 along with Atlas App Services. The connector ships but refuses
+to run, with an error naming the reason; it is not counted above. Reviving it
+means rewriting it onto the `mongodb` npm driver - see
+[docs/design/048-connectors.md](docs/design/048-connectors.md).
 
 ```yaml
 steps:
@@ -2035,7 +2041,7 @@ Visual drag-and-drop editor for building workflows. Add steps, connect dependenc
 
 ### Integrations
 
-64 tool connectors across 11 categories. Each tool shows connection status, named connections, and a configuration panel. Contextual banner highlights tools that are available but not yet configured.
+63 tool connectors across 11 categories. Each tool shows connection status, named connections, and a configuration panel. Contextual banner highlights tools that are available but not yet configured.
 
 <p align="center">
   <img src="docs/screenshots/integrations.png" alt="Integrations" width="720" />
@@ -2410,7 +2416,7 @@ flowchart TD
     CF --> Execution
     E2B2 --> Merge
 
-    Execution["Parallel Execution\n64 integrations"] --> Provider["Multi-Provider Router\nClaude / OpenAI / MiniMax / Gemini"]
+    Execution["Parallel Execution\n63 integrations"] --> Provider["Multi-Provider Router\nClaude / OpenAI / MiniMax / Gemini"]
 
     Provider --> Gate{"Approval\nGate?"}
 
@@ -2444,7 +2450,7 @@ flowchart TD
 | Storage | Local filesystem | S3 / MinIO |
 | Agent Runtime | Sandshore (E2B / Docker / Local / Cloudflare) | Sandshore (E2B / Docker / Local / Cloudflare) |
 | Model Providers | Claude, OpenAI, MiniMax, Google/Gemini | Claude, OpenAI, MiniMax, Google/Gemini |
-| Integrations | 64 tools, 11 categories | 64 tools, 11 categories |
+| Integrations | 63 tools, 11 categories | 63 tools, 11 categories |
 | Security | Fernet encryption, HMAC auth, rate limiting | + Redis rate limiting, seccomp, IP allowlists |
 | Dashboard | React 18, TypeScript, Vite, Tailwind CSS v4 | React 18, TypeScript, Vite, Tailwind CSS v4 |
 | DAG Visualization | @xyflow/react | @xyflow/react |

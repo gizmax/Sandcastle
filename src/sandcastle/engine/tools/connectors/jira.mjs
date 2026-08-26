@@ -11,7 +11,18 @@ const EMAIL = process.env.TOOL_JIRA_EMAIL || "";
 
 const AUTH = Buffer.from(`${EMAIL}:${TOKEN}`).toString("base64");
 
+function requireConfig() {
+  const missing = [];
+  if (!BASE_URL) missing.push("TOOL_JIRA_BASE_URL");
+  if (!EMAIL) missing.push("TOOL_JIRA_EMAIL");
+  if (!TOKEN) missing.push("TOOL_JIRA_API_TOKEN");
+  if (missing.length) {
+    throw new Error(`Jira is not configured: missing ${missing.join(", ")}`);
+  }
+}
+
 async function api(path, method = "GET", body = null) {
+  requireConfig();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30000);
   const opts = {
@@ -28,6 +39,11 @@ async function api(path, method = "GET", body = null) {
   clearTimeout(timer);
   if (!resp.ok) {
     const text = await resp.text();
+    if (resp.status === 410) {
+      throw new Error(
+        `Jira API 410 Gone for ${path} - this endpoint has been removed by Atlassian. ${text.slice(0, 300)}`,
+      );
+    }
     throw new Error(`Jira API ${resp.status}: ${text.slice(0, 500)}`);
   }
   return resp.json();
@@ -71,14 +87,34 @@ export async function get_issue(issue_key) {
   };
 }
 
-export async function search_issues(jql, max_results = 20) {
-  const data = await api(`/search?jql=${encodeURIComponent(jql)}&maxResults=${max_results}`);
-  return data.issues.map((i) => ({
+// Fields the mapper below reads. The /search/jql endpoint returns only `id`
+// unless fields are requested explicitly - the old /search defaulted to
+// *navigable, so omitting this silently returns empty summaries.
+const SEARCH_FIELDS = ["summary", "status", "assignee"];
+
+export async function search_issues(jql, max_results = 20, next_page_token = "") {
+  if (!jql || typeof jql !== "string") throw new Error("jql is required");
+  // GET /rest/api/3/search was removed by Atlassian (410 Gone) and replaced by
+  // POST /rest/api/3/search/jql, which paginates with nextPageToken, not startAt.
+  const body = {
+    jql,
+    maxResults: Number(max_results),
+    fields: SEARCH_FIELDS,
+  };
+  if (next_page_token) body.nextPageToken = next_page_token;
+
+  const data = await api("/search/jql", "POST", body);
+  const issues = (data.issues || []).map((i) => ({
     key: i.key,
-    summary: i.fields.summary,
-    status: i.fields.status?.name,
-    assignee: i.fields.assignee?.displayName,
+    summary: i.fields?.summary,
+    status: i.fields?.status?.name,
+    assignee: i.fields?.assignee?.displayName,
   }));
+  return {
+    issues,
+    nextPageToken: data.nextPageToken || null,
+    isLast: data.isLast ?? !data.nextPageToken,
+  };
 }
 
 export async function add_comment(issue_key, body) {

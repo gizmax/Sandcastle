@@ -13,7 +13,7 @@ Two numbers drove this convention:
 - **Parameter-shape accuracy: 72 percent -> 90 percent** once each tool
   carried 1 to 5 worked examples.
 
-With 64 tool connectors, Sandcastle is in the regime where
+With 63 tool connectors, Sandcastle is in the regime where
 both effects compound. Skipping examples is the single fastest way to make
 your connector look broken in evals.
 
