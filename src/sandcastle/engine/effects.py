@@ -162,6 +162,16 @@ def effect_mode_for(step: Any) -> str:
         return "live"
     if step_type == "http":
         cfg = getattr(step, "http_config", None)
+        # x402: a GET that can PAY is not a read. "A GET is a read" is right
+        # for free HTTP and wrong the moment money moves - and x402 is
+        # overwhelmingly a GET protocol (paid APIs, paid content). Left as
+        # "live", a paid GET would re-pay on every replay, crash-resume and
+        # fork. The trade-off is deliberate: a replayed paid GET returns the
+        # memoized body rather than fresh data, because the alternative is
+        # spending again. See docs/design/048-x402.md §4.1.
+        payment = getattr(cfg, "payment", None) if cfg is not None else None
+        if payment is not None and getattr(payment, "pay", False):
+            return "memoize"
         method = (getattr(cfg, "method", "GET") or "GET").upper()
         return "live" if method in SAFE_HTTP_METHODS else "memoize"
     return "memoize"
