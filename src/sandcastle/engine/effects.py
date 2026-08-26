@@ -303,6 +303,68 @@ def compute_effect_key(
     )
 
 
+# Versioned into the hashed name so a future change to what a child scope means
+# produces different scopes rather than silently reinterpreting recorded ones.
+_CHILD_SCOPE_VERSION = "sandcastle/effect-scope/v1"
+
+
+def derive_child_scope_id(
+    parent_scope_id: str,
+    step_id: str,
+    tenant_id: str | None = None,
+    parallel_index: int | None = None,
+    iteration_index: int | None = None,
+    child_index: int | None = None,
+) -> str:
+    """Deterministic effect scope for a workflow launched by one parent step.
+
+    A ``sub_workflow`` or ``delegate`` child used to run in a scope of its own
+    freshly minted run id, so no resume, replay or fork could ever map onto it
+    and a completed child's POST fired again. Deriving the scope from the
+    parent's lineage plus the step's fan-out position fixes that without the
+    two failures of the naive alternative (see docs/design/048-child-scopes.md):
+    handing the parent's own scope down collides child step ids with parent
+    step ids, and loses track of siblings one nesting level further in.
+
+    Three index slots, not one, because they compose: a ``sub_workflow`` can sit
+    inside a loop (``iteration_index``), inside a step-level ``parallel_over``
+    (``parallel_index``) *and* fan out itself (``child_index``) at the same
+    time. Collapsing them into a single field would merge distinct children.
+
+    Returned as an RFC 9562 version-8 UUID string rather than a raw digest or a
+    readable ``parent/step#index`` path: 36 characters fits the ``String(64)``
+    scope column - and the ``Uuid`` column on ``runs`` - at any nesting depth,
+    whereas a composite path would grow past the column and truncate, a silent
+    collision in the one table whose whole job is not colliding. Callers that
+    want the readable form log it; see executor._child_effect_scope. The
+    version nibble is ``8`` where a
+    ``uuid4`` run id has ``4``, so a derived scope can never be mistaken for,
+    or collide with, an engine-minted run id.
+
+    ``tenant_id`` is folded in for the same reason ``compute_effect_key`` folds
+    it in, and remains folded in there too: cross-tenant reuse of a recorded
+    output is a data leak, not a cache hit.
+    """
+    raw = bytearray(
+        hashlib.sha256(
+            _canonical(
+                {
+                    "v": _CHILD_SCOPE_VERSION,
+                    "parent": parent_scope_id or "",
+                    "tenant": tenant_id if tenant_id else "_none_",
+                    "step": step_id,
+                    "pidx": parallel_index,
+                    "iidx": iteration_index,
+                    "cidx": child_index,
+                }
+            ).encode()
+        ).digest()[:16]
+    )
+    raw[6] = (raw[6] & 0x0F) | 0x80  # version 8 - custom, RFC 9562
+    raw[8] = (raw[8] & 0x3F) | 0x80  # variant 10x - RFC 4122
+    return str(uuid.UUID(bytes=bytes(raw)))
+
+
 @dataclass
 class ClaimResult:
     """Outcome of trying to claim an effect before executing it."""

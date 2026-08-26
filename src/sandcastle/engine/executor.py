@@ -1802,6 +1802,60 @@ async def _finish_effect_guard(
         )
 
 
+def _child_effect_scope(
+    context: RunContext,
+    step_id: str,
+    parallel_index: int | None = None,
+    child_index: int | None = None,
+) -> str | None:
+    """Effect scope for a child workflow a ``sub_workflow``/``delegate`` launches.
+
+    Derived from the parent's lineage plus this step's fan-out position, so a
+    resumed, replayed or forked parent lands on the *same* child scope and the
+    child's completed effects memoize instead of firing again. Siblings stay
+    apart because all three index slots are folded in - a loop iteration, a
+    step-level ``parallel_over`` item, and a ``sub_workflow.parallel_over``
+    child are three independent coordinates. See
+    docs/design/048-child-scopes.md for why the parent's own scope must not
+    simply be handed down.
+
+    Returns ``None`` when the derivation is switched off, which is exactly
+    "let ``execute_workflow`` default to the child run id" - the pre-0.48
+    behaviour, byte for byte.
+    """
+    from sandcastle.config import settings
+    from sandcastle.engine.effects import derive_child_scope_id
+
+    if not getattr(settings, "child_effect_scopes_enabled", True):
+        return None
+
+    # Same rule as _begin_effect_guard: RunContext.with_item writes the loop /
+    # fan-out iteration as an int; anything else in input["_index"] is workflow
+    # data, not an iteration, and is ignored.
+    raw_index = context.input.get("_index")
+    iteration_index = raw_index if isinstance(raw_index, int) else None
+    scope = derive_child_scope_id(
+        context.effect_scope_id or context.run_id,
+        step_id,
+        tenant_id=context.tenant_id,
+        parallel_index=parallel_index,
+        iteration_index=iteration_index,
+        child_index=child_index,
+    )
+    # The readable lineage path, which the stored id deliberately is not - a
+    # composite would outgrow the String(64) scope column once nested.
+    logger.debug(
+        "Child effect scope %s <- %s/%s[p=%s,i=%s,c=%s]",
+        scope,
+        (context.effect_scope_id or context.run_id),
+        step_id,
+        parallel_index,
+        iteration_index,
+        child_index,
+    )
+    return scope
+
+
 async def execute_step_with_retry(
     step: StepDefinition,
     context: RunContext,
@@ -1969,6 +2023,7 @@ async def _execute_step_with_retry_inner(
                         storage,
                         workflow=workflow,
                         depth=depth,
+                        parallel_index=parallel_index,
                     )
                     result.parallel_index = parallel_index
                     result.attempt = attempt
@@ -3347,8 +3402,15 @@ async def _execute_sub_workflow_step(
     context: RunContext,
     storage: StorageBackend,
     depth: int = 0,
+    parallel_index: int | None = None,
 ) -> StepResult:
-    """Execute a sub-workflow step, with optional fan-out."""
+    """Execute a sub-workflow step, with optional fan-out.
+
+    The child runs in an effect scope *derived* from this run's lineage and
+    this step's fan-out position (_child_effect_scope), not in a scope of its
+    own run id: otherwise a resumed or replayed parent re-executes a completed
+    child's side effects, which is the 0.46 known gap.
+    """
     from sandcastle.config import settings
     from sandcastle.engine.dag import build_plan, parse_yaml_string, validate
 
@@ -3443,6 +3505,10 @@ async def _execute_sub_workflow_step(
         async def run_sub(item: Any, index: int) -> WorkflowResult:
             async with semaphore:
                 item_input = {**sub_input, "_item": item, "_index": index}
+                # The run id stays random - it keys this attempt's run_steps
+                # rows, and a deterministic one would have a resumed parent's
+                # child overwrite the pre-crash child's audit trail. Only the
+                # *scope* is derived.
                 sub_run_id = str(uuid.uuid4())
                 return await execute_workflow(
                     workflow=sub_workflow,
@@ -3454,6 +3520,12 @@ async def _execute_sub_workflow_step(
                     max_cost_usd=child_budget,
                     admin_trusted=context.admin_trusted,
                     tenant_id=context.tenant_id,
+                    effect_scope_id=_child_effect_scope(
+                        context,
+                        step.id,
+                        parallel_index=parallel_index,
+                        child_index=index,
+                    ),
                 )
 
         tasks = [asyncio.create_task(run_sub(item, i)) for i, item in enumerate(items)]
@@ -3510,6 +3582,9 @@ async def _execute_sub_workflow_step(
             max_cost_usd=context.max_cost_usd,
             admin_trusted=context.admin_trusted,
             tenant_id=context.tenant_id,
+            effect_scope_id=_child_effect_scope(
+                context, step.id, parallel_index=parallel_index
+            ),
         )
 
         duration = (datetime.now(timezone.utc) - started_at).total_seconds()
@@ -8197,8 +8272,15 @@ async def _execute_delegate_step(
     context: RunContext,
     storage: StorageBackend,
     depth: int = 0,
+    parallel_index: int | None = None,
 ) -> StepResult:
-    """Execute a delegate step - run another workflow as a sub-workflow."""
+    """Execute a delegate step - run another workflow as a sub-workflow.
+
+    Effect-scope parity with ``sub_workflow``: the delegated run inherits a
+    scope derived from this run's lineage rather than minting its own, so a
+    resumed parent memoizes what the delegate already did. ``delegate`` has no
+    fan-out of its own, so there is no ``child_index``.
+    """
     import time
 
     started_at = time.monotonic()
@@ -8297,6 +8379,9 @@ async def _execute_delegate_step(
                     depth=depth + 1,
                     admin_trusted=context.admin_trusted,
                     tenant_id=context.tenant_id,
+                    effect_scope_id=_child_effect_scope(
+                        context, step.id, parallel_index=parallel_index
+                    ),
                 )
 
                 # Emit progress: sub-run finished
@@ -9715,12 +9800,18 @@ async def _execute_step_by_type(
     *,
     workflow: WorkflowDefinition | None,
     depth: int,
+    parallel_index: int | None = None,
 ) -> StepResult:
     """Dispatch a non-standard step through its dedicated implementation.
 
     This module-level dispatcher is shared by top-level, fan-out, loop, and
     race execution so composite steps cannot accidentally send hybrid step
     definitions to the generic sandbox query path.
+
+    ``parallel_index`` is forwarded only to the two handlers that launch a
+    child workflow: it is the step-level ``parallel_over`` coordinate their
+    effect scope has to be derived from, and it exists nowhere else by the time
+    they run (see _child_effect_scope).
     """
     # Every typed step lands here, so this is where the current step id belongs.
     # Setting it only in _execute_step_once covered the generic sandbox path and
@@ -9802,7 +9893,9 @@ async def _execute_step_by_type(
     if step.type == "notify":
         return await _execute_notify_step(step, context)
     if step.type == "delegate":
-        return await _execute_delegate_step(step, context, storage, depth=depth)
+        return await _execute_delegate_step(
+            step, context, storage, depth=depth, parallel_index=parallel_index
+        )
     if step.type == "approval":
         await _execute_approval_step(step, context, 0)
         raise AssertionError("Approval step returned without pausing")
@@ -9810,7 +9903,7 @@ async def _execute_step_by_type(
         return await _execute_browser_step(step, context, sandbox, storage)
     if step.type == "sub_workflow":
         return await _execute_sub_workflow_step(
-            step, context, storage, depth=depth
+            step, context, storage, depth=depth, parallel_index=parallel_index
         )
     if step.type == "composio":
         return await _execute_composio_step(step, context)

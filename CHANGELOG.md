@@ -5,6 +5,51 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A `sub_workflow` or `delegate` child no longer re-spends when its parent
+  resumes.** This closes the known gap 0.46 shipped with in writing. A child
+  ran in an effect scope of its own freshly minted `uuid4()` run id, so no
+  resume, replay or fork could ever name that scope again - and a parent that
+  crashed after its child's POST committed re-fired that POST on recovery.
+  Tolerable when the effect is a notification; not when it is a payment, which
+  is why this lands before the x402 work.
+
+  The child's scope is now **derived**: from the parent's lineage, the step id,
+  and all three fan-out coordinates the child can sit at - a loop iteration, a
+  step-level `parallel_over` item, and a `sub_workflow.parallel_over` child.
+  Same parent, same step, same position ⇒ same scope, on every resume, replay
+  and fork. Different position ⇒ different scope, so a fan-out of N stays N
+  distinct lineages.
+
+  The obvious one-line version of this fix - hand the parent's own scope down -
+  is wrong twice, and both are now regression-tested: a child step called
+  `charge` and a parent step called `charge` become **one** effect (the second
+  silently returns the first's output), and a two-level fan-out collapses 4
+  sends into 2 because the grandchild's iteration index overwrites the
+  middle's. Measured, not assumed: with the naive derivation wired in, those
+  two tests report 1 POST instead of 2 and 2 POSTs instead of 4.
+
+  Scopes are 36-character version-8 UUIDs derived by SHA-256, so they stay
+  inside the `String(64)` scope column at any nesting depth (a readable
+  `parent/step#index` path would not) and can never collide with a `uuid4` run
+  id. `tenant_id` is folded into the derivation as well as into the effect key.
+  **No migration** - a child scope is never written to `runs.effect_scope_id`.
+
+  **On upgrade:** a run that is already in flight and resumes after the upgrade
+  re-executes its children's side effects **exactly once**. Old child scopes
+  were random, so nothing was ever memoized against them and no backfill is
+  possible - the ledger row records the child's run id, not the parent step
+  that launched it. The parent's own steps still memoize; from that run on, the
+  child memoizes too. This is the behaviour those runs already had, applied one
+  last time.
+
+  `CHILD_EFFECT_SCOPES_ENABLED=0` restores the pre-0.48 behaviour. Cassette and
+  bundle replay are unaffected: the cassette key never contained the effect
+  scope. Design notes: `docs/design/048-child-scopes.md`.
+
 ## [0.47.0] - 2026-08-26 - "Leave the Room"
 
 ### ⚠️ Breaking
@@ -189,12 +234,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row still claimed `$0.42`. Replay and fork never hit this because they mint a
   new run id; crash-resume does not.
 
-  **Known gap:** a `sub_workflow` child executes in a scope of its own
-  (`_execute_sub_workflow_step` does not pass `effect_scope_id` down), so a
-  resumed parent re-executes a completed sub-workflow's side effects. Replay
-  and fork have always had this; crash-resume makes it easier to hit. Tracked
-  for a follow-up - fixing it needs a scope derivation that keeps a fan-out's
-  N children distinguishable.
+  **Known gap, since closed:** a `sub_workflow` child executed in a scope of
+  its own (`_execute_sub_workflow_step` did not pass `effect_scope_id` down),
+  so a resumed parent re-executed a completed sub-workflow's side effects.
+  Replay and fork always had this; crash-resume made it easier to hit. The
+  scope derivation it was waiting for - one that keeps a fan-out's N children
+  distinguishable - is in *Unreleased* above.
 
   **Deploy order:** migration `023` must land **before** workers restart on
   0.46. A 0.46 worker against a `022` schema cannot read `recovery_attempts`;
