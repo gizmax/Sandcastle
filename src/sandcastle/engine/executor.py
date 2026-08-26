@@ -34,6 +34,7 @@ from sandcastle.engine.dag import (
 )
 from sandcastle.engine.events import event_bus
 from sandcastle.engine.http_transport import build_pinned_transport as _build_pinned_transport
+from sandcastle.engine.payments import PaymentRefused as _PaymentRefused
 from sandcastle.engine.sandshore import (
     SandshoreError,
     SandshoreRuntime,
@@ -88,6 +89,11 @@ class StepResult:
     # the first execution paid, purely for display.
     replayed: bool = False
     original_cost_usd: float = 0.0
+    # x402: dollars that left a wallet, as opposed to dollars spent on tokens.
+    # Recorded separately so "what did this run buy" stays answerable, but it
+    # is ALSO folded into cost_usd so the existing budget guard sees real
+    # money without needing to learn a second field.
+    payment_usd: float = 0.0
 
 
 @dataclass
@@ -3777,6 +3783,330 @@ async def _execute_llm_step(
         )
 
 
+# ---------------------------------------------------------------------------
+# x402 payments on http steps (engine/payments.py, docs/design/048-x402.md)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _PaidResponse:
+    """A retried response plus the receipt that paid for it."""
+
+    response: Any
+    receipt: Any
+    amount_usd: float
+
+
+def _payment_possible(step: StepDefinition) -> bool:
+    """Cheap config-only predicate: could this step ever pay?
+
+    This is the guard that keeps the no-wallet path byte-for-byte identical to
+    today's. It touches no environment, no database and no network, and it is
+    False for every step that has not explicitly opted in.
+    """
+    cfg = getattr(step, "http_config", None)
+    payment = getattr(cfg, "payment", None) if cfg is not None else None
+    if payment is None or not getattr(payment, "pay", False):
+        return False
+    from sandcastle.config import settings
+
+    return bool(settings.payments_enabled) and bool(settings.payment_allowed_hosts)
+
+
+def _payment_policy_for(step: StepDefinition) -> Any:
+    """Resolve global settings + step config into one policy object."""
+    from sandcastle.config import settings
+    from sandcastle.engine.payments import PaymentPolicy
+
+    cfg = getattr(step, "http_config", None)
+    payment = getattr(cfg, "payment", None) if cfg is not None else None
+    step_cap = getattr(payment, "max_payment_usd", None) if payment else None
+    global_cap = settings.payment_max_usd
+    if step_cap is None:
+        cap = global_cap
+    elif global_cap is None:
+        cap = step_cap
+    else:
+        # Both set: the tighter one wins. A step may lower the ceiling, never
+        # raise it above what the operator allowed.
+        cap = min(step_cap, global_cap)
+    return PaymentPolicy(
+        enabled=bool(settings.payments_enabled),
+        allowed_hosts=tuple(settings.payment_allowed_hosts or ()),
+        max_payment_usd=cap,
+        wallet_cap_usd=settings.payment_wallet_cap_usd,
+        approval_above_usd=settings.payment_approval_above_usd,
+        networks=tuple(getattr(payment, "networks", ()) or ()),
+        key_env_var=settings.payment_private_key_env,
+    )
+
+
+async def _x402_approval_state(context: RunContext, step_id: str, intent: str) -> str:
+    """Has a human already ruled on this exact payment?
+
+    Returns ``"approved"``, ``"rejected"``, ``"changed"`` (a decision exists but
+    for a different payment intent) or ``"none"``. The decision lives in the
+    ApprovalRequest row rather than in the step output, because a payment step
+    has to actually re-execute in order to pay - unlike an approval or gate
+    step, whose output IS the decision.
+    """
+    try:
+        import uuid as _uuid
+
+        from sqlalchemy import select
+
+        from sandcastle.models.db import ApprovalRequest, async_session
+
+        async with async_session() as session:
+            stmt = (
+                select(ApprovalRequest)
+                .where(
+                    ApprovalRequest.run_id == _uuid.UUID(context.run_id),
+                    ApprovalRequest.step_id == step_id,
+                )
+                .order_by(ApprovalRequest.created_at.desc())
+                .limit(1)
+            )
+            approval = (await session.execute(stmt)).scalars().first()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("x402: could not read approval state: %s", exc)
+        return "none"
+
+    if approval is None:
+        return "none"
+    status = approval.status.value if hasattr(approval.status, "value") else str(approval.status)
+    if status not in ("approved", "rejected"):
+        return "none"
+    recorded = (approval.request_data or {}).get("_payment_intent")
+    if status == "approved" and recorded and recorded != intent:
+        return "changed"
+    return status
+
+
+async def _x402_request_approval(
+    context: RunContext,
+    step: StepDefinition,
+    verdict: Any,
+    intent: str,
+    url: str,
+) -> None:
+    """Create the approval row and pause. Never returns.
+
+    The request data describes what is being bought so a human can judge it,
+    and carries ``_rerun_step`` so the resume does NOT treat the step as
+    completed - the step must run again to actually pay.
+    """
+    import uuid as _uuid
+
+    from sandcastle.models.db import (
+        ApprovalRequest,
+        ApprovalStatus,
+        Run,
+        RunStatus,
+        async_session,
+    )
+
+    req = verdict.requirement
+    host = ""
+    try:
+        from urllib.parse import urlparse as _urlparse
+
+        host = _urlparse(url).hostname or ""
+    except ValueError:  # pragma: no cover - defensive
+        host = ""
+
+    message = (
+        f"Pay ${verdict.amount_usd:.6f} to {req.pay_to} on {req.network} "
+        f"for {host}"
+    )[:2000]
+    async with async_session() as session:
+        approval = ApprovalRequest(
+            run_id=_uuid.UUID(context.run_id),
+            step_id=step.id,
+            status=ApprovalStatus.PENDING,
+            request_data={
+                "payment": {
+                    "host": host,
+                    "amount_usd": verdict.amount_usd,
+                    "amount_atomic": req.amount_atomic,
+                    "asset": req.asset,
+                    "network": req.network,
+                    "pay_to": req.pay_to,
+                    "scheme": req.scheme,
+                    "resource": req.resource,
+                    "description": req.description,
+                },
+                "_payment_intent": intent,
+                # The step re-executes on resume instead of being memoized as
+                # completed: approving a payment is permission to pay, not the
+                # payment itself.
+                "_rerun_step": True,
+            },
+            message=message,
+            timeout_at=None,
+            on_timeout="abort",
+            allow_edit=False,
+        )
+        session.add(approval)
+        run = await session.get(Run, _uuid.UUID(context.run_id))
+        if run:
+            run.status = RunStatus.AWAITING_APPROVAL
+        await session.commit()
+        await session.refresh(approval)
+        approval_id = str(approval.id)
+
+    await _emit_audit_event(
+        "payment.approval_requested",
+        context.run_id,
+        "system",
+        {
+            "step_id": step.id,
+            "amount_usd": verdict.amount_usd,
+            "pay_to": req.pay_to,
+            "network": req.network,
+            "host": host,
+        },
+    )
+    raise WorkflowPaused(approval_id=approval_id, run_id=context.run_id)
+
+
+async def _x402_pay_and_retry(
+    step: StepDefinition,
+    context: RunContext,
+    client: Any,
+    *,
+    url: str,
+    method: str,
+    headers: dict,
+    body: Any,
+    response: Any,
+) -> _PaidResponse | None:
+    """Turn a 402 into a payment, or return None to keep today's behaviour.
+
+    Returning ``None`` means "this was not a payable 402" - the caller falls
+    straight through to the ordinary HTTP-error path, unchanged.
+
+    ``WorkflowPaused`` propagates (a human is being asked). ``PaymentRefused``
+    is converted to a step failure by the caller.
+    """
+    from sandcastle.engine.payments import (
+        PaymentRefused,
+        check_policy,
+        detect_x402,
+        load_signer_from_env,
+        payment_intent_digest,
+        receipt_from_response,
+        sign_payment,
+    )
+
+    raw_body: Any
+    try:
+        raw_body = response.json()
+    except Exception:
+        try:
+            raw_body = response.text
+        except Exception:  # pragma: no cover - defensive
+            raw_body = None
+
+    challenge = detect_x402(response.status_code, response.headers, raw_body)
+    if challenge is None:
+        # A plain 402 (rate-limit page, HTML error). Today's behaviour.
+        return None
+
+    policy = _payment_policy_for(step)
+    verdict = check_policy(
+        url,
+        challenge,
+        policy,
+        run_spend_usd=context.total_cost,
+        run_budget_usd=context.max_cost_usd if context.max_cost_usd else None,
+    )
+
+    if verdict.decision == "refuse":
+        await _emit_audit_event(
+            "payment.refused",
+            context.run_id,
+            "system",
+            {"step_id": step.id, "reason": verdict.reason},
+        )
+        raise PaymentRefused(f"x402 payment refused: {verdict.reason}")
+
+    intent = payment_intent_digest(url, verdict.requirement)
+
+    if verdict.decision == "approve":
+        state = await _x402_approval_state(context, step.id, intent)
+        if state == "rejected":
+            raise PaymentRefused("x402 payment was rejected by a human")
+        if state == "changed":
+            # The amount, payee or asset moved between the ask and the resume.
+            # An approval given for one payment is not an approval for another.
+            raise PaymentRefused(
+                "x402 payment requirements changed after approval - refusing"
+            )
+        if state != "approved":
+            await _x402_request_approval(context, step, verdict, intent, url)
+        # Approved: fall through and pay. Note that every cap was re-evaluated
+        # above against the freshly fetched requirements, so a price rise that
+        # breaches a cap is refused even with an approval in hand.
+
+    # Only now is wallet material touched.
+    signer = load_signer_from_env(policy.key_env_var)
+    payment = sign_payment(
+        verdict, signer, resource_hint=challenge.resource_hint or None
+    )
+
+    # Never mutate step.http_config: the payment header is volatile and the
+    # effect fingerprint is computed from the step config.
+    paid_headers = dict(headers)
+    paid_headers[payment.header_name] = payment.header_value
+
+    retried = await client.request(
+        method=method,
+        url=url,
+        headers=paid_headers,
+        content=body if body else None,
+    )
+    receipt = receipt_from_response(payment, retried.headers, retried.status_code)
+
+    if receipt.settlement == "failed":
+        await _emit_audit_event(
+            "payment.failed",
+            context.run_id,
+            "system",
+            {
+                "step_id": step.id,
+                "amount_usd": payment.amount_usd,
+                "pay_to": receipt.pay_to,
+                "network": receipt.network,
+                "error_reason": receipt.error_reason,
+            },
+        )
+        raise PaymentRefused(
+            f"x402 payment failed: {receipt.error_reason or 'settlement rejected'}"
+        )
+
+    await _emit_audit_event(
+        "payment.settled",
+        context.run_id,
+        "system",
+        {
+            "step_id": step.id,
+            "settlement": receipt.settlement,
+            "amount_usd": receipt.amount_usd,
+            "amount_atomic": receipt.amount_atomic,
+            "asset": receipt.asset,
+            "network": receipt.network,
+            "pay_to": receipt.pay_to,
+            "payer": receipt.payer,
+            "transaction": receipt.transaction,
+            "x402_version": receipt.x402_version,
+        },
+    )
+    return _PaidResponse(
+        response=retried, receipt=receipt, amount_usd=payment.amount_usd
+    )
+
+
 async def _execute_http_step(
     step: StepDefinition,
     context: RunContext,
@@ -3790,6 +4120,11 @@ async def _execute_http_step(
     cfg = step.http_config
     if not cfg:
         return StepResult(step_id=step.id, status="failed", error="Missing http_config")
+
+    # x402 receipt for this execution, if a payment happened. Stays None on
+    # every path that does not pay, which is every path by default.
+    payment_receipt = None
+    payment_usd = 0.0
 
     try:
         # Don't pass depends_on for URL - auto-inject is for prompts, not URLs
@@ -3989,6 +4324,26 @@ async def _execute_http_step(
                 content=body if body else None,
             )
 
+            # x402: a 402 can become a payment, but only under explicit policy.
+            # When payments are off (the default) this is one boolean and the
+            # behaviour below is byte-for-byte what it was before payments
+            # existed. At most ONE payment attempt is made per execution.
+            if resp.status_code == 402 and _payment_possible(step):
+                paid = await _x402_pay_and_retry(
+                    step,
+                    context,
+                    client,
+                    url=url,
+                    method=cfg.method.upper(),
+                    headers=headers,
+                    body=body,
+                    response=resp,
+                )
+                if paid is not None:
+                    resp = paid.response
+                    payment_receipt = paid.receipt
+                    payment_usd = paid.amount_usd
+
         logger.info(
             "HTTP step '%s': response %d (%s chars)",
             step.id, resp.status_code, len(resp.text),
@@ -4015,8 +4370,18 @@ async def _execute_http_step(
                 "_truncated": truncated,
             }
 
+        # The receipt is evidence: it goes in the step output, and from there
+        # into the effect ledger row (the ledger memoizes result.output), so a
+        # replay hands back the same receipt without re-paying.
+        if payment_receipt is not None and isinstance(output, dict):
+            output["payment"] = payment_receipt.to_dict()
+
         duration = time.monotonic() - started_at
         call_cost = cfg.cost_per_call if cfg.cost_per_call else 0.0
+        # A payment is real money, so it is folded into cost_usd where the
+        # budget guard already looks. payment_usd keeps it separately
+        # attributable.
+        call_cost += payment_usd
         # Surface HTTP errors as failed steps so retry.on_failure triggers and
         # downstream steps don't consume an error body as valid data. Set
         # fail_on_error: false on the step to keep the legacy pass-through behavior.
@@ -4026,6 +4391,7 @@ async def _execute_http_step(
                 step_id=step.id,
                 output=output,
                 cost_usd=call_cost,
+                payment_usd=payment_usd,
                 duration_seconds=duration,
                 status="failed",
                 error=f"HTTP {resp.status_code}: {reason}",
@@ -4035,8 +4401,27 @@ async def _execute_http_step(
             step_id=step.id,
             output=output,
             cost_usd=call_cost,
+            payment_usd=payment_usd,
             duration_seconds=duration,
             status="completed",
+        )
+    except WorkflowPaused:
+        # A human is being asked to approve a payment. This is not a failure and
+        # must reach the scheduler intact - the broad `except Exception` below
+        # would otherwise turn the pause into a failed step.
+        raise
+    except _PaymentRefused as e:
+        # Policy said no. Deterministic: retrying the identical request against
+        # the identical policy cannot succeed, so it must not burn the retry
+        # budget. The message is built from fixed strings plus non-secret facts.
+        duration = time.monotonic() - started_at
+        logger.warning("HTTP step '%s': %s", step.id, e)
+        return StepResult(
+            step_id=step.id,
+            status="failed",
+            error=str(e),
+            duration_seconds=duration,
+            retryable=False,
         )
     except Exception as e:
         duration = time.monotonic() - started_at

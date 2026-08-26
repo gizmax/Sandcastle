@@ -9139,29 +9139,44 @@ async def _resume_after_approval(
     if isinstance(output_data, dict) and "_on_approve" in output_data:
         output_data = output_data["_on_approve"]
 
+    # A step that asked for permission to ACT (an x402 payment) must run again
+    # to perform the act: approving a payment is permission to pay, not the
+    # payment itself. Such an approval is flagged `_rerun_step`, and the step
+    # is deliberately left out of step_outputs so it is not in skip_steps. The
+    # step re-reads its own approval row on re-entry and proceeds.
+    rerun_step = bool(
+        isinstance(approval.request_data, dict)
+        and approval.request_data.get("_rerun_step")
+    )
+
     # Set the approval step output in the context
     if initial_context:
-        initial_context["step_outputs"][step_id] = output_data
+        if not rerun_step:
+            initial_context["step_outputs"][step_id] = output_data
+    elif rerun_step:
+        initial_context = {"step_outputs": {}, "costs": []}
     else:
         initial_context = {"step_outputs": {step_id: output_data}, "costs": []}
 
-    # Steps already completed (including the approval step now)
+    # Steps already completed (including the approval step now, unless it is
+    # one that has to re-execute)
     skip_steps = list(initial_context["step_outputs"].keys())
 
     # Update the approval step's RunStep record to "completed"
     from sandcastle.models.db import RunStep, StepStatus
 
-    async with async_session() as session:
-        step_stmt = (
-            select(RunStep)
-            .where(RunStep.run_id == approval.run_id, RunStep.step_id == step_id)
-        )
-        result = await session.execute(step_stmt)
-        run_step = result.scalar_one_or_none()
-        if run_step:
-            run_step.status = StepStatus.COMPLETED
-            run_step.completed_at = datetime.now(timezone.utc)
-            await session.commit()
+    if not rerun_step:
+        async with async_session() as session:
+            step_stmt = (
+                select(RunStep)
+                .where(RunStep.run_id == approval.run_id, RunStep.step_id == step_id)
+            )
+            result = await session.execute(step_stmt)
+            run_step = result.scalar_one_or_none()
+            if run_step:
+                run_step.status = StepStatus.COMPLETED
+                run_step.completed_at = datetime.now(timezone.utc)
+                await session.commit()
 
     # Transition run to QUEUED so the worker accepts it
     async with async_session() as session:

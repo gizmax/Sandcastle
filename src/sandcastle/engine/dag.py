@@ -149,6 +149,25 @@ class LlmConfig:
 
 
 @dataclass
+class PaymentConfig:
+    """Per-step x402 payment opt-in for a ``type: http`` step.
+
+    Every field here is static policy, never a secret: wallet material comes
+    from the environment (``settings.payment_private_key_env``) and must never
+    appear in YAML. This block IS part of the effect fingerprint, which is
+    correct - changing the cap changes the effect. The payment *header* is
+    not, and must never be written back into ``http_config``; see
+    ``docs/design/048-x402.md`` §4.
+    """
+
+    pay: bool = False
+    max_payment_usd: float | None = None
+    # Optional narrowing of which x402 networks this step will pay on, e.g.
+    # ["base"] or ["eip155:8453"]. Empty = whatever global policy allows.
+    networks: list[str] = field(default_factory=list)
+
+
+@dataclass
 class HttpConfig:
     """Configuration for an HTTP request step."""
 
@@ -160,6 +179,7 @@ class HttpConfig:
     value_map: dict[str, dict[str, str]] | None = None  # Post-resolution value mapping
     cost_per_call: float = 0.0  # Declared cost per API call (e.g. $0.02 for Imagen)
     fail_on_error: bool = True  # Treat HTTP >= 400 as a failed step (set False to keep legacy pass-through)
+    payment: PaymentConfig | None = None  # x402: opt in to paying a 402
 
 
 @dataclass
@@ -1263,6 +1283,34 @@ def _parse_llm_config(data: dict | None) -> LlmConfig | None:
     )
 
 
+def _parse_payment_config(data: Any) -> PaymentConfig | None:
+    """Parse ``http_config.payment`` from YAML data.
+
+    Types are coerced rather than trusted: these values gate a wallet. A
+    ``max_payment_usd`` that YAML delivered as the string "0.05" must still
+    compare as a number, and a cap that cannot be parsed is treated as absent
+    (so the global cap applies) rather than as infinity.
+    """
+    if data is None:
+        return None
+    if isinstance(data, bool):
+        # `payment: true` is the short form of `payment: {pay: true}`.
+        return PaymentConfig(pay=data)
+    if not isinstance(data, dict):
+        return PaymentConfig()
+
+    raw_cap = data.get("max_payment_usd")
+    try:
+        cap = None if raw_cap is None else float(raw_cap)
+    except (TypeError, ValueError):
+        cap = None
+    return PaymentConfig(
+        pay=bool(data.get("pay", False)),
+        max_payment_usd=cap,
+        networks=_str_list(data.get("networks")),
+    )
+
+
 def _parse_http_config(data: dict | None) -> HttpConfig | None:
     """Parse HTTP step configuration from YAML data."""
     if data is None:
@@ -1276,6 +1324,7 @@ def _parse_http_config(data: dict | None) -> HttpConfig | None:
         value_map=data.get("value_map"),
         cost_per_call=float(data.get("cost_per_call", 0.0)),
         fail_on_error=bool(data.get("fail_on_error", True)),
+        payment=_parse_payment_config(data.get("payment")),
     )
 
 
@@ -1864,6 +1913,36 @@ def parse_yaml_string(yaml_content: str) -> WorkflowDefinition:
     return _parse_raw(data)
 
 
+def _validate_http_payment(step: StepDefinition) -> list[str]:
+    """Validate ``http_config.payment``.
+
+    Only two things can be wrong at parse time; everything else about a payment
+    is a runtime policy decision made against the server's actual requirements.
+    """
+    cfg = step.http_config
+    payment = getattr(cfg, "payment", None) if cfg else None
+    if payment is None or not payment.pay:
+        return []
+
+    errors: list[str] = []
+    if payment.max_payment_usd is not None and payment.max_payment_usd <= 0:
+        errors.append(
+            f"HTTP step '{step.id}': http_config.payment.max_payment_usd must be "
+            "greater than 0"
+        )
+    if (getattr(step, "replay", "") or "").strip().lower() == "live":
+        # "live" means re-execute on every replay. On a paying step that means
+        # re-pay on every replay, which contradicts the one guarantee the
+        # effect ledger exists to provide. Refused rather than silently
+        # overridden, so the trade-off is never made behind the author's back.
+        errors.append(
+            f"HTTP step '{step.id}': replay: live cannot be combined with "
+            "http_config.payment.pay - a paid step must memoize, or it re-pays "
+            "on every replay"
+        )
+    return errors
+
+
 def validate(workflow: WorkflowDefinition) -> list[str]:
     """Validate a workflow definition. Returns list of error messages (empty = valid)."""
     errors: list[str] = []
@@ -1958,6 +2037,7 @@ def validate(workflow: WorkflowDefinition) -> list[str]:
         elif step.type == "http":
             if not step.http_config or not step.http_config.url:
                 errors.append(f"HTTP step '{step.id}' must have http_config with a url")
+            errors.extend(_validate_http_payment(step))
         elif step.type == "code":
             if not step.code_config or not step.code_config.code:
                 errors.append(f"Code step '{step.id}' must have code_config with code")

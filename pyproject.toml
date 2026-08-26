@@ -89,6 +89,12 @@ training = [
     "datasets>=3.0",
     "accelerate>=1.0",
 ]
+# x402 payments on http steps. Optional on purpose: the policy, ledger and
+# receipt layers are fully testable without it via an injectable signer, and a
+# payments feature must never become a mandatory dependency of the core.
+payments = [
+    "eth-account>=0.13",
+]
 telemetry = [
     "sentry-sdk[fastapi]>=2.0",
 ]

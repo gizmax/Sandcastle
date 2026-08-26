@@ -147,6 +147,32 @@ class Settings(BaseSettings):
     # Set e.g. SANDCASTLE_ACP_ALLOWED_ROOTS='["/srv/checkouts"]'.
     acp_allowed_roots: list[str] = Field(default_factory=list)
 
+    # x402 payments on `type: http` steps (engine/payments.py). Four
+    # independent defaults keep this off, any one of which alone restores
+    # today's behaviour: the master switch is False, the host allowlist is
+    # empty, the step must opt in, and no wallet key is set. See
+    # docs/design/048-x402.md.
+    payments_enabled: bool = False
+    # Hosts a payment may be sent to. Empty = payments are disabled regardless
+    # of wallet, which is the default: "any host that answers 402" is not a
+    # defensible place to point a wallet. Matched against the host of the URL
+    # the step actually requested, never against the `resource` field of the
+    # requirements (a hostile server controls that).
+    payment_allowed_hosts: list[str] = Field(default_factory=list)
+    # Per-payment ceiling, in USD. None = no default ceiling; a step may still
+    # set its own via http_config.payment.max_payment_usd.
+    payment_max_usd: float | None = None
+    # Per-workflow wallet ceiling, in USD. Applied on top of the per-payment
+    # cap, so a low per-payment cap cannot be used to drain a wallet.
+    payment_wallet_cap_usd: float | None = None
+    # Payments above this go to a human through the approval machinery. None =
+    # no human step (the caps are then the only ceiling).
+    payment_approval_above_usd: float | None = None
+    # Name of the env var holding the wallet private key. The key itself is
+    # read from the environment at signing time and never appears in YAML, in
+    # a step output, in the effect ledger or in an error message.
+    payment_private_key_env: str = "SANDCASTLE_PAYMENT_PRIVATE_KEY"
+
     # Database (empty = local SQLite mode)
     database_url: str = ""
 
