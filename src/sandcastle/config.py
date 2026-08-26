@@ -210,6 +210,16 @@ class Settings(BaseSettings):
     # means something is wrong, and re-sending a POST is the exact bug the
     # ledger exists to prevent. Set True/False to override either way.
     effect_ledger_required: bool | None = None
+    # Deterministic child effect scopes (engine/effects.py:
+    # derive_child_scope_id). A sub_workflow / delegate child runs in a scope
+    # derived from the parent's lineage plus the step's fan-out position, so a
+    # resumed or replayed parent memoizes a completed child's side effects
+    # instead of re-firing them. CHILD_EFFECT_SCOPES_ENABLED=0 restores the
+    # pre-0.48 behaviour - a fresh scope per child run, i.e. the child always
+    # re-executes. An off switch exists because the failure mode of a wrong
+    # derivation is a *missing* send, which is worse than a duplicate one for
+    # some workloads.
+    child_effect_scopes_enabled: bool = True
 
     # Silent-success sweep (engine/silent_success.py): cross-check what a
     # completed run *claimed* against the ledger and the audit chain. Evidence
