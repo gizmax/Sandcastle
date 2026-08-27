@@ -44,11 +44,47 @@ a mezi uživatelem a výsledkem nestojí app-review:
 3. **Meeting notes → akce** (Otter $100M ARR; jediné publikované retention
    číslo v celé studii je odsud; free-bundling teze vyvrácena)
 
+**Oprava z n8n telemetrie (jediný marketplace se skutečnými per-item čísly):**
+creator-tangible cluster (AI video generace + auto-publish) je **~26 % živé
+poptávky n8n** — šest z top 12 šablon, 280–430k zobrazení — a běží na
+**surových HTTP Request nodech** proti Seedance/Veo3/Kling, protože
+first-class integrace neexistují. U Zapieru/Make creator media chybí
+doopravdy; n8n je jiný trh. Shorts/video studio tedy není jen obhajitelné —
+je to **identifikovaná volná dráha**. A největší jednotlivý cluster vůbec:
+**Telegram/WhatsApp asistenti** (18,2 % head views, 24,8 % momenta,
+nejsilnější důkaz reálné platby v celém korpusu: „$2 500 na Fiverru za
+WhatsApp boty") — poptávka převážně mimo US (Indie, Brazílie, MENA); zvážit
+jako čtvrté studio.
+
+Buy-vs-build inverze (Reddit 108k postů): meeting notes má nejnižší objem
+postů a nejvyšší engagement/post + 5 z top 10 Zapier AI apps = **kupuje se
+jako produkt**; lead scrapery se staví a přeprodávají. Pravidlo: pro šablony
+následuj Reddit ranking, pro produkt je Reddit tail kontrariánský indikátor.
+
 Marketplace ekonomika: **nikdo nikdy neúspěšně nezaplatil tvůrce šablon**
 (GPT Store potichu zavřen 7–8/2026, revenue-share nikdy nespuštěn; 49 % n8n
 šablon 0 zobrazení; Gumroad medián 27 prodejů). **Galerie = onboarding
 plocha, ne obchod.** Hranice: jednorázové/konverzační patří chatu;
 **opakované/triggerované/vícekrokové patří workflow** — to je náš terén.
+
+## 2b. Nejdůležitější zjištění: trh křičí po tom, co jsme právě postavili
+
+Nejvýše hodnocený post celého korpusu (3 277 upvotů): *„AI Agents truth no
+one talks about"* — POC→production propast. Dále: „Everything worked in dev.
+Nothing worked in production" (851u), reliability/breaks-silently 822 postů.
+**Hlasitější poptávka než po jakékoli schopnosti je poptávka po
+spolehlivosti a viditelném selhávání.**
+
+To je přesně 0.45–0.48: effect ledger, crash-resume, accept, silent-success,
+child scopes. Výzkum to ještě považoval za naši slabinu (stará honest-limits
+poznámka) — **už není; je nevyslovená.** Studia dostanou lidi do dveří;
+„nerozbije se to v produkci, a když ano, uvidíš to" je důvod zůstat — a
+patří to na landing page vedle hero obrázků, formulované jazykem té bolesti.
+
+Vedlejší: HTTP Request je v 53 % top-300 n8n šablon — víc než kterákoli
+integrace; HubSpot/Salesforce/Shopify v top 300 **nula**. Šířka konektorů
+je slabší příkop, než tvrdí marketing — optimalizovat cestu „prázdné plátno
+→ spolehlivý 10-node agent".
 
 ## 3. Právní čáry (přesně)
 
