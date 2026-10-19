@@ -649,9 +649,10 @@ def claude_response_text(data: dict) -> str:
     Models with adaptive thinking on by default (Sonnet 5, Opus 5 and later)
     put a ``thinking`` block first, so ``content[0]["text"]`` raises KeyError.
     """
+    blocks = data["content"]  # a response without content is an API error, not ""
     return "".join(
         block.get("text", "")
-        for block in data.get("content") or []
+        for block in blocks or []
         if block.get("type", "text") == "text"
     )
 
