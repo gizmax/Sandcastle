@@ -35,6 +35,7 @@ from sandcastle.engine.dag import (
 from sandcastle.engine.events import event_bus
 from sandcastle.engine.http_transport import build_pinned_transport as _build_pinned_transport
 from sandcastle.engine.payments import PaymentRefused as _PaymentRefused
+from sandcastle.engine.providers import claude_response_text
 from sandcastle.engine.sandshore import (
     SandshoreError,
     SandshoreRuntime,
@@ -3707,7 +3708,7 @@ async def _execute_llm_step(
                     )
                 resp.raise_for_status()
                 data = resp.json()
-                text = data["content"][0]["text"]
+                text = claude_response_text(data)
                 usage = data.get("usage", {})
                 in_tok = usage.get("input_tokens", 0)
                 out_tok = usage.get("output_tokens", 0)
@@ -6521,7 +6522,7 @@ async def _execute_report_step(
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                markdown_text = data["content"][0]["text"]
+                markdown_text = claude_response_text(data)
                 usage = data.get("usage", {})
                 in_tok = usage.get("input_tokens", 0)
                 out_tok = usage.get("output_tokens", 0)
@@ -7083,7 +7084,7 @@ async def _execute_classify_step(
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                raw_category = data["content"][0]["text"].strip().lower()
+                raw_category = claude_response_text(data).strip().lower()
                 usage = data.get("usage", {})
                 in_tok = usage.get("input_tokens", 0)
                 out_tok = usage.get("output_tokens", 0)
@@ -7755,7 +7756,7 @@ async def _execute_gate_step(
                         )
                         resp.raise_for_status()
                         data = resp.json()
-                        llm_response = data["content"][0]["text"].strip().lower()
+                        llm_response = claude_response_text(data).strip().lower()
                         usage = data.get("usage", {})
                         in_tok = usage.get("input_tokens", 0)
                         out_tok = usage.get("output_tokens", 0)
@@ -8083,7 +8084,7 @@ async def _run_accept_judge(
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                reply = data["content"][0]["text"]
+                reply = claude_response_text(data)
                 usage = data.get("usage", {})
                 in_tok = usage.get("input_tokens", 0)
                 out_tok = usage.get("output_tokens", 0)

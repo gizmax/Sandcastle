@@ -564,7 +564,12 @@ class TestContractReviewAcceptGate:
         """The deterministic checks reject before a judge is ever paid."""
         step, wf = _flagship_accept_step()
         judge = AsyncMock()
-        with patch("sandcastle.engine.executor._run_accept_judge", judge):
+        # Re-work between rounds would re-run the real extraction step against
+        # the live API; stub it so the test never spends or depends on a key.
+        rework = AsyncMock(return_value=0.0)
+        with patch("sandcastle.engine.executor._run_accept_judge", judge), patch(
+            "sandcastle.engine.executor._accept_rework_targets", rework
+        ):
             result = await _execute_accept_step(
                 step, _ctx(BAD_EXTRACTION), None, _storage(), wf, 0
             )

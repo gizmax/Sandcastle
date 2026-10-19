@@ -641,3 +641,16 @@ def get_failover() -> ProviderFailover:
             if _failover_instance is None:
                 _failover_instance = ProviderFailover()
     return _failover_instance
+
+
+def claude_response_text(data: dict) -> str:
+    """Join the text blocks of a Messages API response.
+
+    Models with adaptive thinking on by default (Sonnet 5, Opus 5 and later)
+    put a ``thinking`` block first, so ``content[0]["text"]`` raises KeyError.
+    """
+    return "".join(
+        block.get("text", "")
+        for block in data.get("content") or []
+        if block.get("type", "text") == "text"
+    )

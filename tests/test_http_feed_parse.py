@@ -105,3 +105,12 @@ def test_claude_sampling_only_sent_to_models_that_accept_it():
     for model in ("claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-5-5",
                   "claude-opus-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-1"):
         assert not _claude_accepts_sampling(model), model
+
+
+def test_claude_response_text_skips_thinking_blocks():
+    from sandcastle.engine.providers import claude_response_text
+
+    data = {"content": [{"type": "thinking", "thinking": ""},
+                        {"type": "text", "text": "Hello"}, {"type": "text", "text": " world"}]}
+    assert claude_response_text(data) == "Hello world"
+    assert claude_response_text({"content": []}) == ""

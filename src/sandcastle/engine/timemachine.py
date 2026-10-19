@@ -37,6 +37,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from sandcastle.engine.providers import claude_response_text
+
 logger = logging.getLogger(__name__)
 
 REPORT_VERSION = 1
@@ -315,7 +317,7 @@ async def call_model(
             )
             resp.raise_for_status()
             data = resp.json()
-        text = data["content"][0]["text"]
+        text = claude_response_text(data)
         usage = data.get("usage", {})
         in_tok = int(usage.get("input_tokens", 0) or 0)
         out_tok = int(usage.get("output_tokens", 0) or 0)
