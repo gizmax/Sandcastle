@@ -114,3 +114,11 @@ def test_claude_response_text_skips_thinking_blocks():
                         {"type": "text", "text": "Hello"}, {"type": "text", "text": " world"}]}
     assert claude_response_text(data) == "Hello world"
     assert claude_response_text({"content": []}) == ""
+
+
+def test_claude_aliases_resolve_to_real_model_ids():
+    from sandcastle.engine.providers import claude_api_model_id
+
+    assert claude_api_model_id("sonnet") == "claude-sonnet-5"
+    assert claude_api_model_id("haiku") == "claude-haiku-4-5"
+    assert claude_api_model_id("claude-opus-4-6") == "claude-opus-4-6"

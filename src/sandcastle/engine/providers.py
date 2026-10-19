@@ -654,3 +654,17 @@ def claude_response_text(data: dict) -> str:
         for block in data.get("content") or []
         if block.get("type", "text") == "text"
     )
+
+
+# Bare tier aliases map to a concrete Anthropic model id for direct API calls;
+# the API itself does not know "sonnet" and answers 404.
+CLAUDE_MODEL_ALIASES = {
+    "sonnet": "claude-sonnet-5",
+    "haiku": "claude-haiku-4-5",
+    "opus": "claude-opus-5",
+}
+
+
+def claude_api_model_id(api_model_id: str) -> str:
+    """Return the Messages API model id for a Claude ``api_model_id``."""
+    return CLAUDE_MODEL_ALIASES.get(api_model_id, api_model_id)

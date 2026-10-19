@@ -35,7 +35,7 @@ from sandcastle.engine.dag import (
 from sandcastle.engine.events import event_bus
 from sandcastle.engine.http_transport import build_pinned_transport as _build_pinned_transport
 from sandcastle.engine.payments import PaymentRefused as _PaymentRefused
-from sandcastle.engine.providers import claude_response_text
+from sandcastle.engine.providers import claude_api_model_id, claude_response_text
 from sandcastle.engine.sandshore import (
     SandshoreError,
     SandshoreRuntime,
@@ -3668,18 +3668,9 @@ async def _execute_llm_step(
     if step.llm_config is not None and step.llm_config.max_tokens is not None:
         max_tokens = step.llm_config.max_tokens
 
-    # Map short aliases to real Anthropic model IDs for direct API calls
-    _CLAUDE_MODEL_ALIASES = {
-        "sonnet": "claude-sonnet-5",
-        "haiku": "claude-haiku-4-5",
-        "opus": "claude-opus-5",
-    }
-
     try:
         if model_info.provider == "claude":
-            api_model = _CLAUDE_MODEL_ALIASES.get(
-                model_info.api_model_id, model_info.api_model_id
-            )
+            api_model = claude_api_model_id(model_info.api_model_id)
             async with httpx.AsyncClient(timeout=step.timeout) as client:
                 resp = await client.post(
                     "https://api.anthropic.com/v1/messages",
@@ -7077,7 +7068,7 @@ async def _execute_classify_step(
                         "content-type": "application/json",
                     },
                     json={
-                        "model": model_info.api_model_id,
+                        "model": claude_api_model_id(model_info.api_model_id),
                         "max_tokens": 64,
                         "messages": [{"role": "user", "content": classify_prompt}],
                     },
@@ -7749,7 +7740,7 @@ async def _execute_gate_step(
                                 "content-type": "application/json",
                             },
                             json={
-                                "model": model_info.api_model_id,
+                                "model": claude_api_model_id(model_info.api_model_id),
                                 "max_tokens": 256,
                                 "messages": [{"role": "user", "content": eval_prompt}],
                             },
@@ -8077,7 +8068,7 @@ async def _run_accept_judge(
                         "content-type": "application/json",
                     },
                     json={
-                        "model": model_info.api_model_id,
+                        "model": claude_api_model_id(model_info.api_model_id),
                         "max_tokens": judge.max_tokens,
                         "messages": [{"role": "user", "content": prompt}],
                     },
@@ -9552,7 +9543,7 @@ async def _browser_computer_use_mode(
                         "content-type": "application/json",
                     },
                     json={
-                        "model": model_info.api_model_id,
+                        "model": claude_api_model_id(model_info.api_model_id),
                         "max_tokens": 4096,
                         "system": (
                             "You are a browser automation agent. Use the "
