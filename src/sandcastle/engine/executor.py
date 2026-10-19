@@ -3690,7 +3690,11 @@ async def _execute_llm_step(
                     json={
                         "model": api_model,
                         "max_tokens": max_tokens,
-                        "temperature": temperature,
+                        **(
+                            {"temperature": temperature}
+                            if _claude_accepts_sampling(api_model)
+                            else {}
+                        ),
                         "system": system_prompt,
                         "messages": [{"role": "user", "content": prompt}],
                     },
@@ -4105,6 +4109,21 @@ async def _x402_pay_and_retry(
     return _PaidResponse(
         response=retried, receipt=receipt, amount_usd=payment.amount_usd
     )
+
+
+_CLAUDE_SAMPLING_MODEL_RE = re.compile(r"^claude-(?:3|(?:opus|sonnet|haiku)-(?:3|4-[0-6])(?!\d))")
+
+
+def _claude_accepts_sampling(api_model: str) -> bool:
+    """True when a Claude model still accepts ``temperature``.
+
+    Opus 4.7 and later, the Sonnet 5 line, Haiku 5.5 and Fable reject sampling
+    parameters with a 400 ("temperature is deprecated for this model"), so an
+    llm step on ``sonnet`` or ``opus`` failed on every call. Models up to the
+    4.6 generation (and Haiku 4.5) still take it and keep the pinned low
+    temperature.
+    """
+    return bool(_CLAUDE_SAMPLING_MODEL_RE.match(api_model or ""))
 
 
 _FEED_ITEM_LIMIT = 200

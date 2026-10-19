@@ -94,3 +94,14 @@ def test_validation_accepts_feed_and_rejects_unknown_parse_mode():
 def test_defaults_keep_todays_behaviour():
     step = parse_yaml_string(_wf("")).steps[0]
     assert step.http_config.parse == "" and step.http_config.max_chars == 5000
+
+
+def test_claude_sampling_only_sent_to_models_that_accept_it():
+    from sandcastle.engine.executor import _claude_accepts_sampling
+
+    for model in ("claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-6",
+                  "claude-3-5-sonnet-20241022"):
+        assert _claude_accepts_sampling(model), model
+    for model in ("claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-5-5",
+                  "claude-opus-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-1"):
+        assert not _claude_accepts_sampling(model), model
