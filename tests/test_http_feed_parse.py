@@ -125,3 +125,43 @@ def test_claude_aliases_resolve_to_real_model_ids():
     assert claude_api_model_id("sonnet") == "claude-sonnet-5"
     assert claude_api_model_id("haiku") == "claude-haiku-4-5"
     assert claude_api_model_id("claude-opus-4-6") == "claude-opus-4-6"
+
+
+def test_max_parallel_parses_and_validates():
+    wf = parse_yaml_string(_wf("").replace("    type: http\n", "    type: http\n    max_parallel: 3\n"))
+    assert wf.steps[0].max_parallel == 3 and validate(wf) == []
+    bad = parse_yaml_string(_wf("").replace("    type: http\n", "    type: http\n    max_parallel: -1\n"))
+    assert any("max_parallel" in e for e in validate(bad))
+
+
+async def test_fan_out_respects_max_parallel(monkeypatch):
+    import asyncio
+
+    from sandcastle.engine import executor
+    from sandcastle.engine.executor import StepResult
+
+    running = 0
+    peak = 0
+
+    async def fake(step, ctx, *a, **kw):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return StepResult(step_id=step.id, status="completed", output=kw.get("parallel_index"))
+
+    monkeypatch.setattr(executor, "execute_step_with_retry", fake)
+    wf = parse_yaml_string("""
+name: t
+steps:
+  - id: f
+    type: transform
+    parallel_over: "input.xs"
+    max_parallel: 2
+    transform_config: {template: "x"}
+""")
+    ctx = executor.RunContext(run_id="r", input={"xs": list(range(7))})
+    await executor._prepare_and_run_step("f", wf, ctx, None, None, [], None, 0)
+    assert peak == 2
+    assert ctx.step_outputs["f"] == list(range(7))

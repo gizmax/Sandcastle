@@ -10596,21 +10596,27 @@ async def _prepare_and_run_step(
             "Fan-out step '%s' (type=%s, hybrid=%s): %d items",
             step_id, step.type, is_hybrid, len(items),
         )
-        tasks = [
-            asyncio.create_task(
-                execute_step_with_retry(
-                    step,
-                    child_context(item, i),
-                    sandbox,
-                    storage,
-                    parallel_index=i,
-                    step_overrides=overrides,
-                    workflow=workflow,
-                    depth=depth,
-                )
+        # max_parallel bounds the fan-out (rate-limited APIs answer a burst of
+        # 30 requests with empty bodies); 0 keeps the unbounded default.
+        fan_out_limit = asyncio.Semaphore(step.max_parallel) if step.max_parallel else None
+
+        async def run_item(item: Any, i: int) -> StepResult:
+            call = execute_step_with_retry(
+                step,
+                child_context(item, i),
+                sandbox,
+                storage,
+                parallel_index=i,
+                step_overrides=overrides,
+                workflow=workflow,
+                depth=depth,
             )
-            for i, item in enumerate(items)
-        ]
+            if fan_out_limit is None:
+                return await call
+            async with fan_out_limit:
+                return await call
+
+        tasks = [asyncio.create_task(run_item(item, i)) for i, item in enumerate(items)]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         fan_out_items: list = []

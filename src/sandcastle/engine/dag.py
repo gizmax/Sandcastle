@@ -713,6 +713,7 @@ class StepDefinition:
     max_turns: int = 10
     timeout: int = 300
     parallel_over: str | None = None
+    max_parallel: int = 0  # cap on concurrent fan-out items; 0 = unbounded
     output_schema: dict | None = None
     retry: RetryConfig | None = None
     fallback: FallbackConfig | None = None
@@ -1749,6 +1750,7 @@ def _parse_step(data: dict, defaults: dict) -> StepDefinition:
         max_turns=data.get("max_turns", defaults.get("max_turns", 10)),
         timeout=data.get("timeout", defaults.get("timeout", 300)),
         parallel_over=data.get("parallel_over"),
+        max_parallel=int(data.get("max_parallel", 0) or 0),
         output_schema=data.get("output_schema"),
         retry=_parse_retry(data.get("retry")),
         fallback=_parse_fallback(data.get("fallback")),
@@ -2036,6 +2038,10 @@ def validate(workflow: WorkflowDefinition) -> list[str]:
                         f"Step '{step.id}' references unknown step '{ref}' "
                         f"via template variable"
                     )
+
+    for step in workflow.steps:
+        if step.max_parallel < 0:
+            errors.append(f"Step '{step.id}': max_parallel must be >= 0")
 
     # Reject unknown step types
     for step in workflow.steps:
