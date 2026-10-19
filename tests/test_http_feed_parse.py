@@ -113,7 +113,10 @@ def test_claude_response_text_skips_thinking_blocks():
     data = {"content": [{"type": "thinking", "thinking": ""},
                         {"type": "text", "text": "Hello"}, {"type": "text", "text": " world"}]}
     assert claude_response_text(data) == "Hello world"
-    assert claude_response_text({"content": []}) == ""
+    import pytest
+
+    with pytest.raises(KeyError):
+        claude_response_text({"content": [{"type": "thinking", "thinking": ""}]})
 
 
 def test_claude_aliases_resolve_to_real_model_ids():

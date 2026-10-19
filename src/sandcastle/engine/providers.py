@@ -649,12 +649,16 @@ def claude_response_text(data: dict) -> str:
     Models with adaptive thinking on by default (Sonnet 5, Opus 5 and later)
     put a ``thinking`` block first, so ``content[0]["text"]`` raises KeyError.
     """
-    blocks = data["content"]  # a response without content is an API error, not ""
-    return "".join(
+    texts = [
         block.get("text", "")
-        for block in blocks or []
+        for block in data["content"] or []
         if block.get("type", "text") == "text"
-    )
+    ]
+    if not texts:
+        # No text at all (e.g. max_tokens spent on thinking) is an error the
+        # caller must see, not an empty answer.
+        raise KeyError("Claude response has no text block")
+    return "".join(texts)
 
 
 # Bare tier aliases map to a concrete Anthropic model id for direct API calls;
