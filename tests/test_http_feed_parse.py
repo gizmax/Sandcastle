@@ -1,0 +1,96 @@
+"""http_config.parse: feed and http_config.max_chars."""
+
+from __future__ import annotations
+
+from sandcastle.engine.dag import parse_yaml_string, validate
+from sandcastle.engine.executor import _parse_feed, _truncated_text_output
+
+RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>News &amp; more</title>
+<item><title>BTL launches &lt;b&gt;AI&lt;/b&gt; EKG</title><link>https://ex.cz/a</link>
+<pubDate>Mon, 13 Oct 2026 08:00:00 GMT</pubDate><source url="https://ex.cz">Ex</source>
+<description>&lt;a href="x"&gt;Story&lt;/a&gt; text</description></item>
+<item><title>Second</title><link>https://ex.cz/b</link></item>
+</channel></rss>"""
+
+ATOM = """<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>A</title>
+<entry><title>Atom one</title><link rel="alternate" href="https://ex.cz/atom"/>
+<updated>2026-10-13T08:00:00Z</updated><summary>Sum</summary></entry></feed>"""
+
+BOMB = """<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol">
+<!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;">]><rss><channel><title>&lol2;</title></channel></rss>"""
+
+
+def test_rss_items_are_flattened_and_stripped():
+    out = _parse_feed(RSS, "s")
+    assert out["title"] == "News & more"
+    assert out["count"] == 2
+    first = out["items"][0]
+    assert first == {
+        "title": "BTL launches AI EKG",
+        "link": "https://ex.cz/a",
+        "published": "Mon, 13 Oct 2026 08:00:00 GMT",
+        "source": "Ex",
+        "summary": "Story text",
+    }
+    assert out["items"][1]["published"] == ""
+
+
+def test_atom_entries_use_alternate_link():
+    out = _parse_feed(ATOM, "s")
+    assert out["items"] == [{
+        "title": "Atom one",
+        "link": "https://ex.cz/atom",
+        "published": "2026-10-13T08:00:00Z",
+        "source": "",
+        "summary": "Sum",
+    }]
+
+
+def test_not_a_feed_returns_error_not_exception():
+    out = _parse_feed("<html><body>nope", "s")
+    assert out["items"] == [] and out["count"] == 0 and "error" in out
+
+
+def test_entity_expansion_is_refused():
+    out = _parse_feed(BOMB, "s")
+    assert out["items"] == [] and "error" in out
+
+
+class _Resp:
+    status_code = 200
+
+    def __init__(self, text: str):
+        self.text = text
+
+
+def test_max_chars_caps_text_and_flags_truncation():
+    assert _truncated_text_output(_Resp("x" * 20), 10, "s") == {
+        "status_code": 200, "text": "x" * 10, "_truncated": True,
+    }
+    assert _truncated_text_output(_Resp("abc"), 10, "s")["_truncated"] is False
+
+
+def _wf(http_config: str) -> str:
+    return f"""
+name: t
+steps:
+  - id: f
+    type: http
+    http_config:
+      url: https://ex.cz/rss
+{http_config}
+"""
+
+
+def test_validation_accepts_feed_and_rejects_unknown_parse_mode():
+    assert validate(parse_yaml_string(_wf("      parse: feed\n      max_chars: 20000"))) == []
+    errors = validate(parse_yaml_string(_wf("      parse: xml")))
+    assert any("http_config.parse" in e for e in errors)
+    errors = validate(parse_yaml_string(_wf("      max_chars: 0")))
+    assert any("max_chars" in e for e in errors)
+
+
+def test_defaults_keep_todays_behaviour():
+    step = parse_yaml_string(_wf("")).steps[0]
+    assert step.http_config.parse == "" and step.http_config.max_chars == 5000

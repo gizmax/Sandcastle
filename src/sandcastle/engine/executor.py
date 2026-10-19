@@ -4107,6 +4107,92 @@ async def _x402_pay_and_retry(
     )
 
 
+_FEED_ITEM_LIMIT = 200
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _truncated_text_output(resp: Any, max_chars: int, step_id: str) -> dict[str, Any]:
+    """Wrap a non-JSON HTTP response as text, capped at ``max_chars``."""
+    raw_text = resp.text
+    truncated = len(raw_text) > max_chars
+    if truncated:
+        logger.warning(
+            f"HTTP step '{step_id}': Response truncated from {len(raw_text)} to {max_chars} chars"
+        )
+    return {
+        "status_code": resp.status_code,
+        "text": raw_text[:max_chars],
+        "_truncated": truncated,
+    }
+
+
+def _plain_text(value: str | None) -> str:
+    """Strip markup from a feed field and collapse whitespace."""
+    import html
+
+    text = html.unescape(_HTML_TAG_RE.sub(" ", value or ""))
+    return " ".join(text.split())
+
+
+def _parse_feed(text: str, step_id: str) -> dict[str, Any]:
+    """Parse an RSS 2.0 or Atom document into ``{title, items, count}``.
+
+    Each item is ``{title, link, published, source, summary}``. Parsing goes
+    through defusedxml, so entity-expansion payloads in a hostile feed are
+    rejected instead of expanded. A document that is not a feed yields an
+    ``error`` field and no items, never an exception, so one bad feed in a
+    fan-out cannot fail the run.
+    """
+    from defusedxml import ElementTree as SafeET
+
+    try:
+        root = SafeET.fromstring(text.encode("utf-8") if isinstance(text, str) else text)
+    except Exception as exc:
+        logger.warning(f"HTTP step '{step_id}': response is not a parseable feed: {exc}")
+        return {"title": "", "items": [], "count": 0, "error": f"not a feed: {exc}"}
+
+    def local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
+    def child_text(node: Any, *names: str) -> str:
+        for child in node:
+            if local(child.tag) in names and (child.text or "").strip():
+                return child.text.strip()
+        return ""
+
+    items: list[dict[str, str]] = []
+    if local(root.tag) == "feed":  # Atom
+        feed_title = child_text(root, "title")
+        entries = [e for e in root if local(e.tag) == "entry"]
+        for entry in entries[:_FEED_ITEM_LIMIT]:
+            link = ""
+            for child in entry:
+                if local(child.tag) == "link" and child.get("rel", "alternate") == "alternate":
+                    link = child.get("href", "")
+                    break
+            items.append({
+                "title": _plain_text(child_text(entry, "title")),
+                "link": link,
+                "published": child_text(entry, "published", "updated"),
+                "source": "",
+                "summary": _plain_text(child_text(entry, "summary", "content"))[:1000],
+            })
+    else:  # RSS 2.0 (and RDF-style feeds whose items sit under the root)
+        channel = next((c for c in root if local(c.tag) == "channel"), root)
+        feed_title = child_text(channel, "title")
+        nodes = [n for n in channel if local(n.tag) == "item"]
+        nodes += [n for n in root if local(n.tag) == "item" and channel is not root]
+        for node in nodes[:_FEED_ITEM_LIMIT]:
+            items.append({
+                "title": _plain_text(child_text(node, "title")),
+                "link": child_text(node, "link"),
+                "published": child_text(node, "pubDate", "date", "published"),
+                "source": _plain_text(child_text(node, "source")),
+                "summary": _plain_text(child_text(node, "description", "encoded"))[:1000],
+            })
+    return {"title": _plain_text(feed_title), "items": items, "count": len(items)}
+
+
 async def _execute_http_step(
     step: StepDefinition,
     context: RunContext,
@@ -4349,26 +4435,20 @@ async def _execute_http_step(
             step.id, resp.status_code, len(resp.text),
         )
 
-        # Try to parse as JSON
-        try:
-            output = resp.json()
-            # Expose status_code without changing the existing output shape so that
-            # {steps.X.output} and {steps.X.output.field} references keep working.
-            # setdefault avoids clobbering a real "status_code" field from the API.
-            if isinstance(output, dict):
-                output.setdefault("status_code", resp.status_code)
-        except Exception:
-            raw_text = resp.text
-            truncated = len(raw_text) > 5000
-            if truncated:
-                logger.warning(
-                    f"HTTP step '{step.id}': Response truncated from {len(raw_text)} to 5000 chars"
-                )
-            output = {
-                "status_code": resp.status_code,
-                "text": raw_text[:5000],
-                "_truncated": truncated,
-            }
+        if cfg.parse == "feed":
+            output = _parse_feed(resp.text, step.id)
+            output["status_code"] = resp.status_code
+        else:
+            # Try to parse as JSON
+            try:
+                output = resp.json()
+                # Expose status_code without changing the existing output shape so that
+                # {steps.X.output} and {steps.X.output.field} references keep working.
+                # setdefault avoids clobbering a real "status_code" field from the API.
+                if isinstance(output, dict):
+                    output.setdefault("status_code", resp.status_code)
+            except Exception:
+                output = _truncated_text_output(resp, cfg.max_chars, step.id)
 
         # The receipt is evidence: it goes in the step output, and from there
         # into the effect ledger row (the ledger memoizes result.output), so a
@@ -7503,18 +7583,7 @@ async def _execute_sensor_step(
                     try:
                         response_data = resp.json()
                     except Exception:
-                        raw_text = resp.text
-                        truncated = len(raw_text) > 5000
-                        if truncated:
-                            logger.warning(
-                                f"HTTP step '{step.id}': Response truncated from"
-                                f" {len(raw_text)} to 5000 chars"
-                            )
-                        response_data = {
-                            "status_code": resp.status_code,
-                            "text": raw_text[:5000],
-                            "_truncated": truncated,
-                        }
+                        response_data = _truncated_text_output(resp, 5000, step.id)
 
                     # Evaluate condition safely via simpleeval
                     eval_names: dict[str, Any] = {
