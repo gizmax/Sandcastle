@@ -4488,6 +4488,18 @@ async def _execute_http_step(
                 error=f"HTTP {resp.status_code}: {reason}",
                 retryable=resp.status_code not in (400, 401, 403, 404, 422),
             )
+        if cfg.fail_on_error and cfg.parse == "feed" and output.get("error"):
+            # A 200 with an empty or non-feed body is how news search throttles;
+            # failing (retryable) lets retry: back off and ask again.
+            return StepResult(
+                step_id=step.id,
+                output=output,
+                cost_usd=call_cost,
+                duration_seconds=duration,
+                status="failed",
+                error=f"HTTP {resp.status_code}: {output['error']}",
+                retryable=True,
+            )
         return StepResult(
             step_id=step.id,
             output=output,

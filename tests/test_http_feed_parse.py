@@ -165,3 +165,45 @@ steps:
     await executor._prepare_and_run_step("f", wf, ctx, None, None, [], None, 0)
     assert peak == 2
     assert ctx.step_outputs["f"] == list(range(7))
+
+
+def _feed_step(fail_on_error: bool):
+    from sandcastle.engine.dag import HttpConfig, StepDefinition
+
+    return StepDefinition(
+        id="feed", type="http", timeout=30,
+        http_config=HttpConfig(url="https://news.example.test/rss", parse="feed",
+                               fail_on_error=fail_on_error),
+    )
+
+
+async def _run_feed_step(body: str, fail_on_error: bool = True):
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from sandcastle.engine.executor import RunContext, _execute_http_step
+
+    response = MagicMock()
+    response.status_code = 200
+    response.text = body
+    response.reason_phrase = "OK"
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.__aexit__.return_value = False
+    client.request.return_value = response
+    with patch("httpx.AsyncClient", return_value=client):
+        return await _execute_http_step(
+            _feed_step(fail_on_error), RunContext(run_id="r", input={}, step_outputs={})
+        )
+
+
+async def test_feed_step_returns_items():
+    result = await _run_feed_step(RSS)
+    assert result.status == "completed"
+    assert result.output["count"] == 2 and result.output["status_code"] == 200
+
+
+async def test_empty_feed_body_fails_retryably_unless_opted_out():
+    result = await _run_feed_step("")
+    assert result.status == "failed" and result.retryable
+    passthrough = await _run_feed_step("", fail_on_error=False)
+    assert passthrough.status == "completed" and passthrough.output["items"] == []
