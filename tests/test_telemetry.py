@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
+import textwrap
 from unittest.mock import patch
 
 import pytest
@@ -247,3 +250,107 @@ class TestCaptureNoOp:
 class TestIsEnabled:
     def test_false_by_default(self):
         assert is_enabled() is False
+
+
+# --- against the real sentry-sdk ---
+#
+# The tests above mock sentry_sdk, so they cannot notice when a new SDK major
+# drops an init option or scope API (sentry-sdk 3 removed push_scope,
+# enable_tracing and transaction_style; init_sentry then failed into its
+# except branch and telemetry stayed silently off). This runs the real SDK in
+# a child process, because sentry_sdk.init patches logging and FastAPI
+# process-wide, with an in-memory transport so nothing leaves the machine.
+
+_REAL_SDK_SCRIPT = textwrap.dedent(
+    """
+    import json, logging
+    import sentry_sdk
+    from sentry_sdk.transport import Transport
+
+    events = []
+
+    class MemoryTransport(Transport):
+        def capture_envelope(self, envelope):
+            for item in envelope.items:
+                event = item.get_event()
+                if event is not None:
+                    events.append(event)
+
+    _init = sentry_sdk.init
+
+    def init(*args, **kwargs):
+        kwargs["transport"] = MemoryTransport
+        return _init(*args, **kwargs)
+
+    sentry_sdk.init = init
+
+    from sandcastle.config import settings
+    settings.telemetry_enabled = True
+    settings.sentry_dsn = "https://public@sentry.example.invalid/1"
+
+    from sandcastle.engine import telemetry
+    ok = telemetry.init_sentry()
+    try:
+        raise RuntimeError("step boom")
+    except RuntimeError as exc:
+        telemetry.capture_step_error(
+            exc, step_id="s1", step_type="llm", model="sonnet", attempt=2,
+        )
+    try:
+        raise OSError("backend boom")
+    except OSError as exc:
+        telemetry.capture_backend_error(exc, backend="docker", operation="exec")
+    logging.getLogger("sandcastle.test").warning("only a breadcrumb")
+    logging.getLogger("sandcastle.test").error("logged failure")
+    sentry_sdk.flush()
+    print(json.dumps({
+        "ok": ok,
+        "events": [
+            {
+                "tags": e.get("tags", {}),
+                "contexts": sorted(e.get("contexts", {})),
+                "extra": e.get("extra", {}),
+                "exception": [v.get("type") for v in (e.get("exception") or {}).get("values", [])],
+                "message": (e.get("logentry") or {}).get("message"),
+                "breadcrumbs": [
+                    b.get("message")
+                    for b in (e.get("breadcrumbs") or {}).get("values", [])
+                ],
+            }
+            for e in events
+        ],
+    }))
+    """
+)
+
+
+class TestRealSentrySdk:
+    def test_init_and_capture_with_installed_sdk(self, tmp_path):
+        pytest.importorskip("sentry_sdk")
+        env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith(("SENTRY_", "TELEMETRY_"))
+        }
+        proc = subprocess.run(
+            [sys.executable, "-c", _REAL_SDK_SCRIPT],
+            capture_output=True, text=True, timeout=60, cwd=tmp_path, env=env,
+        )
+        assert proc.returncode == 0, proc.stderr
+        out = json.loads(proc.stdout.strip().splitlines()[-1])
+        assert out["ok"] is True
+        step, backend, logged = out["events"]
+
+        assert step["exception"] == ["RuntimeError"]
+        assert step["tags"]["step_id"] == "s1"
+        assert step["tags"]["model"] == "sonnet"
+        assert "step" in step["contexts"]
+        assert step["extra"]["attempt"] == 2
+
+        # new_scope() keeps per-capture tags off later events.
+        assert backend["exception"] == ["OSError"]
+        assert backend["tags"]["backend"] == "docker"
+        assert "step_id" not in backend["tags"]
+
+        # LoggingIntegration: ERROR becomes an event, WARNING a breadcrumb.
+        assert logged["message"] == "logged failure"
+        assert "only a breadcrumb" in logged["breadcrumbs"]

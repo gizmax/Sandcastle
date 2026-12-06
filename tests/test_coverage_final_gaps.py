@@ -132,10 +132,10 @@ class TestTelemetryCaptureFunctions:
     def test_capture_step_error_when_initialized(self):
         """capture_step_error runs when _initialized is True."""
         mock_sentry = MagicMock()
-        mock_sentry.push_scope = MagicMock()
+        mock_sentry.new_scope = MagicMock()
         mock_scope = MagicMock()
-        mock_sentry.push_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
-        mock_sentry.push_scope.return_value.__exit__ = MagicMock(return_value=False)
+        mock_sentry.new_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
+        mock_sentry.new_scope.return_value.__exit__ = MagicMock(return_value=False)
 
         from sandcastle.engine import telemetry as tel
         original = tel._initialized
@@ -162,8 +162,8 @@ class TestTelemetryCaptureFunctions:
         mock_sentry = MagicMock()
         mock_sentry.capture_exception = MagicMock(side_effect=RuntimeError("sentry down"))
         mock_scope = MagicMock()
-        mock_sentry.push_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
-        mock_sentry.push_scope.return_value.__exit__ = MagicMock(return_value=False)
+        mock_sentry.new_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
+        mock_sentry.new_scope.return_value.__exit__ = MagicMock(return_value=False)
 
         from sandcastle.engine import telemetry as tel
         original = tel._initialized
@@ -193,8 +193,8 @@ class TestTelemetryCaptureFunctions:
         """capture_backend_error runs when _initialized is True."""
         mock_sentry = MagicMock()
         mock_scope = MagicMock()
-        mock_sentry.push_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
-        mock_sentry.push_scope.return_value.__exit__ = MagicMock(return_value=False)
+        mock_sentry.new_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
+        mock_sentry.new_scope.return_value.__exit__ = MagicMock(return_value=False)
 
         from sandcastle.engine import telemetry as tel
         original = tel._initialized
@@ -217,8 +217,8 @@ class TestTelemetryCaptureFunctions:
         mock_sentry = MagicMock()
         mock_sentry.capture_exception = MagicMock(side_effect=RuntimeError("sentry down"))
         mock_scope = MagicMock()
-        mock_sentry.push_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
-        mock_sentry.push_scope.return_value.__exit__ = MagicMock(return_value=False)
+        mock_sentry.new_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
+        mock_sentry.new_scope.return_value.__exit__ = MagicMock(return_value=False)
 
         from sandcastle.engine import telemetry as tel
         original = tel._initialized

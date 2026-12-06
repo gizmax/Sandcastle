@@ -97,7 +97,7 @@ payments = [
     "eth-account>=0.13",
 ]
 telemetry = [
-    "sentry-sdk[fastapi]>=2.0",
+    "sentry-sdk>=3.0",
 ]
 otel = [
     "opentelemetry-api>=1.40",
@@ -112,7 +112,7 @@ dev = [
     "ruff>=0.8",
     "aiodocker>=0.22",
     "mcp>=1.24,<2",  # cap: see the mcp extra above
-    "sentry-sdk[fastapi]>=2.0",
+    "sentry-sdk>=3.0",
     "cryptography>=43.0",
 ]
 

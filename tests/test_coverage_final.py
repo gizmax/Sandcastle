@@ -120,8 +120,8 @@ class TestTelemetryFunctions:
         telemetry._initialized = True
         mock_sentry = MagicMock()
         mock_scope = MagicMock()
-        mock_sentry.push_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
-        mock_sentry.push_scope.return_value.__exit__ = MagicMock(return_value=False)
+        mock_sentry.new_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
+        mock_sentry.new_scope.return_value.__exit__ = MagicMock(return_value=False)
         with patch.dict("sys.modules", {"sentry_sdk": mock_sentry}):
             telemetry.capture_step_error(ValueError("err"), step_id="s1")
         telemetry._reset()
@@ -132,8 +132,8 @@ class TestTelemetryFunctions:
         telemetry._initialized = True
         mock_sentry = MagicMock()
         mock_scope = MagicMock()
-        mock_sentry.push_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
-        mock_sentry.push_scope.return_value.__exit__ = MagicMock(return_value=False)
+        mock_sentry.new_scope.return_value.__enter__ = MagicMock(return_value=mock_scope)
+        mock_sentry.new_scope.return_value.__exit__ = MagicMock(return_value=False)
         with patch.dict("sys.modules", {"sentry_sdk": mock_sentry}):
             telemetry.capture_backend_error(RuntimeError("err"), backend="docker", operation="run")
         telemetry._reset()
