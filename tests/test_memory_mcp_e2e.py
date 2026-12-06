@@ -97,7 +97,7 @@ def memory_tunnel_config() -> MCPTunnelConfig:
     memory_mcp_server is None,
     reason="memory_mcp_server module is sibling work and not yet present",
 )
-def test_memory_mcp_server_boots_in_background_thread():
+def test_memory_mcp_server_boots_in_background_thread(monkeypatch):
     # The sibling module is expected to expose either a `serve(port)`
     # callable or an ASGI `app`. Both are acceptable shapes. We just
     # need a hint that booting it is non-blocking.
@@ -109,21 +109,48 @@ def test_memory_mcp_server_boots_in_background_thread():
     )
 
     if has_serve:
+        import httpx
+
+        # Boot the network transport, not stdio: a stdio server in a thread
+        # would read and close the test process's own stdin/stdout, which
+        # pytest has captured, and break every later test.
+        monkeypatch.setenv("MEMORY_MCP_TOKEN", "e2e-token")
         port = _free_port()
         booted = threading.Event()
 
         def _runner():
             try:
-                memory_mcp_server.serve(port=port)  # type: ignore[attr-defined]
+                memory_mcp_server.serve(  # type: ignore[attr-defined]
+                    transport="streamable-http", port=port,
+                )
             finally:
                 booted.set()
 
         t = threading.Thread(target=_runner, daemon=True)
         t.start()
-        # Give it a tick to bind; we don't actually call into it from
-        # the e2e mock path, this just proves the bootstrap path exists.
-        time.sleep(0.05)
-        assert t.is_alive() or booted.is_set()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not booted.is_set():
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.05)
+        assert t.is_alive(), "memory MCP server exited instead of serving"
+        # The bearer guard sits in front of the MCP app: no token, no entry.
+        resp = httpx.post(f"http://127.0.0.1:{port}/mcp", json={}, timeout=5)
+        assert resp.status_code == 401
+        # With the token the request reaches the MCP app, which answers an
+        # empty JSON-RPC body itself (anything but the guard's 401).
+        resp = httpx.post(
+            f"http://127.0.0.1:{port}/mcp",
+            json={},
+            headers={
+                "Authorization": "Bearer e2e-token",
+                "Accept": "application/json, text/event-stream",
+            },
+            timeout=5,
+        )
+        assert resp.status_code != 401
 
 
 # ---------------------------------------------------------------------------
