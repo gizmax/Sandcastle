@@ -1692,3 +1692,125 @@ class TestAwsS3:
         )
         assert c["method"] == "PUT"
         _sigv4_check(c, S3_ENV["TOOL_AWS_SECRET_ACCESS_KEY"], "eu-central-1")
+
+
+# ---------------------------------------------------------------------------
+# gdrive - export formats per Google type, shared drives (unverified in triage)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def gdrive_env():
+    from tests.test_connectors_048 import _rsa_key_pem
+
+    sa = {"client_email": "bot@proj.iam.gserviceaccount.com", "private_key": _rsa_key_pem()}
+    return {"TOOL_GOOGLE_SERVICE_ACCOUNT": json.dumps(sa)}
+
+
+_TOKEN = {"status": 200, "body": {"access_token": "ya29.x"}}
+
+
+class TestGdrive:
+    def test_sheet_is_exported_as_csv_not_text_plain(self, gdrive_env):
+        out = call(
+            "gdrive",
+            "read_file",
+            ["sheet1"],
+            env=gdrive_env,
+            responses=[
+                _TOKEN,
+                _TOKEN,
+                {
+                    "status": 200,
+                    "body": {
+                        "id": "sheet1",
+                        "name": "Budget",
+                        "mimeType": "application/vnd.google-apps.spreadsheet",
+                    },
+                },
+                {"status": 200, "body": "a,b\n1,2\n"},
+            ],
+        )
+        assert out["ok"], out["error"]
+        # read_file fetches a token itself and api() fetches another.
+        urls = [c["url"] for c in out["calls"] if "oauth2" not in c["url"]]
+        assert out["calls"][0]["url"] == "https://oauth2.googleapis.com/token"
+        assert urls[0] == (
+            "https://www.googleapis.com/drive/v3/files/sheet1"
+            "?fields=id,name,mimeType&supportsAllDrives=true"
+        )
+        assert urls[1] == (
+            "https://www.googleapis.com/drive/v3/files/sheet1/export?mimeType=text%2Fcsv"
+        )
+        assert out["calls"][3]["headers"]["authorization"] == "Bearer ya29.x"
+        assert out["result"] == {"id": "sheet1", "name": "Budget", "content": "a,b\n1,2\n"}
+
+    def test_doc_is_still_exported_as_text(self, gdrive_env):
+        out = call(
+            "gdrive",
+            "read_file",
+            ["d1"],
+            env=gdrive_env,
+            responses=[
+                _TOKEN,
+                _TOKEN,
+                {
+                    "status": 200,
+                    "body": {"name": "D", "mimeType": "application/vnd.google-apps.document"},
+                },
+                {"status": 200, "body": "hello"},
+            ],
+        )
+        assert out["calls"][3]["url"].endswith("/files/d1/export?mimeType=text%2Fplain")
+
+    def test_export_error_is_raised_not_returned_as_content(self, gdrive_env):
+        out = call(
+            "gdrive",
+            "read_file",
+            ["d1"],
+            env=gdrive_env,
+            responses=[
+                _TOKEN,
+                _TOKEN,
+                {
+                    "status": 200,
+                    "body": {"name": "D", "mimeType": "application/vnd.google-apps.document"},
+                },
+                {"status": 403, "body": {"error": {"message": "exportSizeLimitExceeded"}}},
+            ],
+        )
+        assert not out["ok"]
+        assert "403" in out["error"]
+
+    def test_unexportable_type_fails_clearly(self, gdrive_env):
+        out = call(
+            "gdrive",
+            "read_file",
+            ["f1"],
+            env=gdrive_env,
+            responses=[
+                _TOKEN,
+                _TOKEN,
+                {
+                    "status": 200,
+                    "body": {"name": "F", "mimeType": "application/vnd.google-apps.form"},
+                },
+            ],
+        )
+        assert not out["ok"]
+        assert "cannot be exported" in out["error"]
+        assert len(out["calls"]) == 3  # two token fetches + metadata, no export
+
+    def test_list_includes_shared_drives_and_caps_page_size(self, gdrive_env):
+        out = call(
+            "gdrive",
+            "list_files",
+            ["", 5000],
+            env=gdrive_env,
+            responses=[_TOKEN, {"status": 200, "body": {"files": []}}],
+        )
+        assert out["calls"][1]["url"] == (
+            "https://www.googleapis.com/drive/v3/files?q=trashed%20%3D%20false&pageSize=1000"
+            "&supportsAllDrives=true&includeItemsFromAllDrives=true"
+            "&fields=files(id,name,mimeType,modifiedTime,size)"
+        )

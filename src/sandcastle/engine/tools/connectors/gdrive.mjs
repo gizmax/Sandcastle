@@ -90,27 +90,54 @@ async function api(path, method = "GET", body = null) {
   }
 }
 
+// Without these, files in shared drives are invisible ("Whether both My Drive
+// and shared drive items should be included in results").
+// https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list
+const ALL_DRIVES = "supportsAllDrives=true";
+
+// files.export only supports specific targets per Google type; text/plain is
+// not one of them for Sheets or Drawings.
+// https://developers.google.com/workspace/drive/api/guides/ref-export-formats
+export const EXPORT_MIME = {
+  "application/vnd.google-apps.document": "text/plain",
+  "application/vnd.google-apps.presentation": "text/plain",
+  "application/vnd.google-apps.spreadsheet": "text/csv",
+  "application/vnd.google-apps.drawing": "image/svg+xml",
+  "application/vnd.google-apps.script": "application/vnd.google-apps.script+json",
+};
+
 export async function list_files(query = "", limit = 20) {
   let q = query || "trashed = false";
-  const data = await api(`/files?q=${encodeURIComponent(q)}&pageSize=${limit}&fields=files(id,name,mimeType,modifiedTime,size)`);
+  const pageSize = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 1000);
+  const data = await api(
+    `/files?q=${encodeURIComponent(q)}&pageSize=${pageSize}&${ALL_DRIVES}&includeItemsFromAllDrives=true` +
+      `&fields=files(id,name,mimeType,modifiedTime,size)`,
+  );
   return data.files;
 }
 
 export async function read_file(file_id) {
   const token = await getAccessToken();
   // Get file metadata first
-  const meta = await api(`/files/${file_id}?fields=id,name,mimeType`);
+  const meta = await api(`/files/${encodeURIComponent(file_id)}?fields=id,name,mimeType&${ALL_DRIVES}`);
 
-  // For Google Docs, export as plain text
+  // Google-native files must be exported to a format their type supports.
   if (meta.mimeType?.startsWith("application/vnd.google-apps.")) {
-    const exportMime = "text/plain";
+    const exportMime = EXPORT_MIME[meta.mimeType];
+    if (!exportMime) {
+      throw new Error(`Google Drive file ${file_id} (${meta.mimeType}) cannot be exported as text`);
+    }
     const exportController = new AbortController();
     const exportTimer = setTimeout(() => exportController.abort(), 30000);
     try {
       const resp = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${file_id}/export?mimeType=${encodeURIComponent(exportMime)}`,
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file_id)}/export?mimeType=${encodeURIComponent(exportMime)}`,
         { headers: { "Authorization": `Bearer ${token}` }, signal: exportController.signal }
       );
+      if (!resp.ok) {
+        const text = await resp.text();
+        throw new Error(`Google Drive export ${resp.status}: ${text.slice(0, 500)}`);
+      }
       return { id: file_id, name: meta.name, content: await resp.text() };
     } finally {
       clearTimeout(exportTimer);
@@ -122,9 +149,13 @@ export async function read_file(file_id) {
   const dlTimer = setTimeout(() => dlController.abort(), 30000);
   try {
     const resp = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${file_id}?alt=media`,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file_id)}?alt=media&${ALL_DRIVES}`,
       { headers: { "Authorization": `Bearer ${token}` }, signal: dlController.signal }
     );
+    if (!resp.ok) {
+      const text = await resp.text();
+      throw new Error(`Google Drive download ${resp.status}: ${text.slice(0, 500)}`);
+    }
     return { id: file_id, name: meta.name, content: (await resp.text()).slice(0, 100000) };
   } finally {
     clearTimeout(dlTimer);
@@ -154,7 +185,7 @@ export async function create_file(name, content, mime_type = "text/plain", paren
   const uploadTimer = setTimeout(() => uploadController.abort(), 30000);
   try {
     const resp = await fetch(
-      "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart",
+      `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&${ALL_DRIVES}`,
       {
         method: "POST",
         headers: {
