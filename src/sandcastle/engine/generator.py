@@ -290,11 +290,17 @@ The file to parse is supplied via the step prompt - a file path, @upload:file_id
 NOT via parse_config.
 ocr: set true to force OCR even on digital PDFs (default false).
 pages: optional page range for PDFs (e.g. "1-5").
-ocr_engine: "auto" (default) | "pymupdf" | "chandra" | "glm-ocr"
-  - pymupdf: fast text extraction from digital PDFs.
-  - chandra: scanned docs, handwriting, tables from images.
-  - glm-ocr: 0.9B local model via Ollama, 94.6% accuracy, free. Best for tables, handwriting, math formulas, mixed documents. Runs locally - zero cost, zero data leaving your machine. Requires: ollama pull glm-ocr
-languages: optional list of language codes for Chandra OCR (e.g. ["cs", "en"]).
+ocr_engine: "auto" (default) | "pymupdf" | "paddleocr-vl" | "chandra" | "glm-ocr"
+  - auto: pymupdf text layer; scanned/image-only PDFs (or ocr: true) go to the
+    configured OCR engine (OCR_BACKEND, default paddleocr-vl).
+  - pymupdf: fast text extraction from digital PDFs, no OCR.
+  - paddleocr-vl: PaddleOCR-VL-1.8 (0.9B, Apache-2.0), local or on an
+    OpenAI-compatible OCR server (OCR_SERVER_URL). Markdown with HTML tables,
+    LaTeX formulas, reading order. Needs the paddleocr engine installed.
+  - chandra: Datalab Chandra OCR 2 (optional; its weights licence restricts
+    commercial use - only if the operator has a licence).
+  - glm-ocr: GLM-OCR via a local Ollama server (ollama pull glm-ocr).
+languages: optional list of language codes (e.g. ["cs", "en"]); recorded in metadata only.
 No prompt required (prompt is optional context).
 
 ### report

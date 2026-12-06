@@ -17,6 +17,12 @@ _VALID_MEMORY_BACKENDS = frozenset({"local", "cloud", "filesystem"})
 _VALID_LOG_LEVELS = frozenset({"debug", "info", "warning", "error", "critical"})
 _VALID_UPDATE_CHANNELS = frozenset({"stable", "beta", "pin"})
 _VALID_OPENAI_API_MODES = frozenset({"auto", "responses", "chat"})
+# Mirrors engine/docparse.py OCR_BACKENDS / PADDLEOCR_VL_SERVER_BACKENDS (config must not
+# import the engine package at import time).
+_VALID_OCR_BACKENDS = frozenset({"paddleocr-vl", "chandra", "glm-ocr", "none"})
+_VALID_OCR_SERVER_BACKENDS = frozenset(
+    {"vllm-server", "sglang-server", "fastdeploy-server", "mlx-vlm-server", "llama-cpp-server"}
+)
 
 _DEFAULT_DATA_DIR = str(Path.home() / ".sandcastle" / "data")
 _DEFAULT_WORKFLOWS_DIR = str(Path.home() / ".sandcastle" / "workflows")
@@ -40,6 +46,28 @@ class Settings(BaseSettings):
 
     # Ollama server URL (for GLM-OCR and other local models)
     ollama_host: str = "http://localhost:11434"
+
+    # OCR for scanned PDFs (parse steps, engine/docparse.py). OCR_BACKEND is the
+    # engine `ocr_engine: auto` falls back to when a PDF has no text layer:
+    # "paddleocr-vl" (PaddleOCR-VL-1.8, Apache-2.0, default), "chandra" (optional,
+    # restrictive weights licence), "glm-ocr" (via Ollama) or "none".
+    ocr_backend: str = "paddleocr-vl"
+    # Directory holding pre-downloaded model folders (PP-DocLayoutV4/ and
+    # PaddleOCR-VL-1.8/, as in ~/.paddlex/official_models). Set it for air-gapped
+    # installs; empty = PaddleX's cache, downloading from Hugging Face on first use.
+    ocr_model_dir: str = ""
+    # PaddlePaddle device for local OCR, e.g. "cpu" or "gpu:0". Empty = PaddleX default.
+    ocr_device: str = ""
+    # OpenAI-compatible server that serves the OCR recognizer (e.g. vLLM on a GPU
+    # box, "http://gpu-box:8118/v1"). Empty = run the model in-process.
+    ocr_server_url: str = ""
+    # PaddleOCR client flavour for that server: vllm-server | sglang-server |
+    # fastdeploy-server | mlx-vlm-server | llama-cpp-server.
+    ocr_server_backend: str = "vllm-server"
+    # Served model name on that server. Empty = the engine's documented default
+    # ("PaddleOCR-VL-1.8-0.9B" for paddleocr-vl, "chandra" for chandra).
+    ocr_server_model: str = ""
+    ocr_server_api_key: str = ""
 
     # NVIDIA NIM server URL (OpenAI-compatible inference microservice, e.g. on a
     # DGX Spark / NVIDIA GPU). nim_api_key is optional (local NIMs need none;
@@ -431,6 +459,35 @@ class Settings(BaseSettings):
             return "e2b"
         return v
 
+    @field_validator("ocr_backend", mode="after")
+    @classmethod
+    def _validate_ocr_backend(cls, v: str) -> str:
+        """Validate ocr_backend against known OCR engines."""
+        v = v.strip().lower()
+        if v not in _VALID_OCR_BACKENDS:
+            _logger.warning(
+                "Unknown OCR_BACKEND '%s', falling back to 'paddleocr-vl'. Valid options: %s",
+                v,
+                ", ".join(sorted(_VALID_OCR_BACKENDS)),
+            )
+            return "paddleocr-vl"
+        return v
+
+    @field_validator("ocr_server_backend", mode="after")
+    @classmethod
+    def _validate_ocr_server_backend(cls, v: str) -> str:
+        """Validate ocr_server_backend against the PaddleOCR client flavours."""
+        v = v.strip().lower()
+        if v not in _VALID_OCR_SERVER_BACKENDS:
+            _logger.warning(
+                "Unknown OCR_SERVER_BACKEND '%s', falling back to 'vllm-server'. "
+                "Valid options: %s",
+                v,
+                ", ".join(sorted(_VALID_OCR_SERVER_BACKENDS)),
+            )
+            return "vllm-server"
+        return v
+
     @field_validator("storage_backend", mode="after")
     @classmethod
     def _validate_storage_backend(cls, v: str) -> str:
@@ -809,6 +866,7 @@ class Settings(BaseSettings):
         "tool_postgresql_url",
         "browserbase_api_key",
         "nim_api_key",
+        "ocr_server_api_key",
         "mesh_token",
     })
 

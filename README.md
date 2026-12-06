@@ -1671,7 +1671,29 @@ steps:
 Supported formats: PDF (with optional OCR), DOCX, XLSX, PPTX, CSV.
 Install parsing support: `pip install sandcastle-ai[parse]`
 
-**OCR engines:** `pymupdf` (fast text extraction), `chandra` (scanned docs, handwriting), `glm-ocr` (0.9B vision-language model via Ollama, 94.6% accuracy, runs 100% locally). In `auto` mode Sandcastle tries pymupdf first, then glm-ocr (if Ollama is available), then Chandra.
+**OCR for scanned PDFs.** In `ocr_engine: auto` (the default) Sandcastle reads the PDF's text layer with pymupdf; a PDF without text (a scan, a photo) - or a step with `ocr: true` - goes to the OCR engine set by `OCR_BACKEND`, then to `glm-ocr` (if Ollama has it) and `chandra` (if installed); if none can run, the pymupdf result is returned. `OCR_BACKEND=none` turns OCR off.
+
+| `ocr_engine` / `OCR_BACKEND` | Engine | Licence | Notes |
+|---|---|---|---|
+| `paddleocr-vl` (default) | [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8), 0.9B VLM + PP-DocLayoutV4 layout model | Apache-2.0 (code and weights) | Markdown with HTML tables (merged cells kept), LaTeX formulas, reading order. Runs on CPU, NVIDIA GPU, or against an OpenAI-compatible OCR server. |
+| `chandra` | [Chandra OCR 2](https://github.com/datalab-to/chandra) (Datalab) | code Apache-2.0, **weights modified OpenRAIL-M**: no use by organisations above USD 2M revenue/funding without a Datalab licence | Optional, not installed by any extra (`pip install "chandra-ocr[hf]>=0.3,<0.4"`). If installed, `auto` falls back to it last and logs the licence terms. |
+| `glm-ocr` | GLM-OCR through a local Ollama (`ollama pull glm-ocr`) | MIT | Uses `OLLAMA_HOST`. |
+| `pymupdf` | text layer only, no OCR | | |
+
+Install the default engine next to Sandcastle (Python 3.12/3.13, Linux x86_64 or macOS arm64):
+
+```bash
+pip install "sandcastle-ai[parse,ocr]" "paddleocr[doc-parser]>=3.8,<3.9" "paddlepaddle>=3.3.1"
+# NVIDIA GPU: install paddlepaddle-gpu from PaddlePaddle's index instead of paddlepaddle
+```
+
+The engine is not inside the `ocr` extra: paddlex pins `PyYAML==6.0.2` and `numpy<2.4`, and paddlepaddle ships no Python 3.14 or Linux aarch64 wheels on PyPI. On those hosts run Sandcastle on Python 3.13, or use `glm-ocr` - see [docs/design/049-ocr.md](docs/design/049-ocr.md).
+
+On first use the models (about 2 GB) download from Hugging Face into `~/.paddlex/official_models` (`PADDLE_PDX_CACHE_HOME` moves it). After that OCR works with no network. Air-gapped hosts: copy the `PP-DocLayoutV4/` and `PaddleOCR-VL-1.8/` folders from that cache and set `OCR_MODEL_DIR` to the folder that contains them. Sandcastle sets `PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True`, so cached models never trigger PaddleX's connectivity probe.
+
+One OCR server for many Sandcastle instances: serve the recognizer once with vLLM on a GPU box (`vllm serve <PaddleOCR-VL-1.8 checkpoint> --served-model-name PaddleOCR-VL-1.8-0.9B --trust-remote-code ...`, as in the model card) and set `OCR_SERVER_URL=http://gpu-box:8118/v1`. Layout detection stays local on CPU; each text/table/formula block goes to the server's `/v1/chat/completions`. `OCR_SERVER_BACKEND` also accepts `sglang-server`, `fastdeploy-server`, `mlx-vlm-server` (Apple Silicon) and `llama-cpp-server`; `OCR_SERVER_MODEL` and `OCR_SERVER_API_KEY` set the served name and key. `OCR_DEVICE` (e.g. `gpu:0`) picks the local PaddlePaddle device.
+
+Measured on an Apple M5 Max with 11 synthetic Czech/Slovak/Polish/German/English pages: 27-109 s per page (median 62 s) with PaddlePaddle on CPU in-process, about 3 s per page with the recognizer on a local `mlx-vlm` server (`OCR_SERVER_BACKEND=mlx-vlm-server`), same accuracy. Numbers, method and limits: [docs/design/049-ocr.md](docs/design/049-ocr.md).
 
 PDFs are also auto-parsed when uploaded as workflow inputs (if pymupdf is installed).
 
