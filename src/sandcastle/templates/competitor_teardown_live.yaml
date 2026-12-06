@@ -9,8 +9,9 @@ description: Name a rival and get a web-researched teardown - live SWOT, positio
 default_model: sonnet
 default_max_turns: 8
 default_timeout: 300
-# Live web research. `websearch` is keyless/free (DuckDuckGo + Jina Reader); Tavily
-# is an optional paid fallback (TOOL_TAVILY_API_KEY). Needs a tool-capable cloud model.
+# Live web research. `websearch` is keyless/free but best-effort (scrapes DuckDuckGo's
+# undocumented results page through Jina Reader, errors out when that breaks); Tavily
+# (TOOL_TAVILY_API_KEY) is the supported search API. Needs a tool-capable cloud model.
 default_tools: [websearch, tavily]
 
 input_schema:

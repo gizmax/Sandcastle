@@ -26,7 +26,7 @@ server. **Nothing in this round was exercised against a live vendor API.**
 | `langfuse` | broken | Confirmed: Cloud removed the write and read paths on 2026-11-16. The triage's suggested `/ingestion` batch replacement was removed too | Writes moved to OTLP, reads to v2 observations |
 | `elevenlabs` | broken | Confirmed, plus two more bugs: `output_format` in the body, STT field `audio` | Fixed |
 | `firecrawl` | at risk | Worse than stated: v1 **stops working 2026-12-10** and returns 410 | Moved to v2 |
-| `shopify` | at risk | Confirmed. A retired version silently "falls forward" | Pinned 2026-10. GraphQL is a follow-up |
+| `shopify` | at risk | Confirmed. A retired version silently "falls forward" | Pinned 2026-10; products moved to GraphQL in the follow-up round |
 | `whatsapp` | at risk | Confirmed: v18.0 expired 2026-01-26 | Moved to v26.0 |
 | `pinecone` | at risk | Confirmed: version out of window. No shape changes | Moved to 2026-07 |
 | `zendesk` | at risk | Confirmed: no new tokens since 2026-10-27, all disabled 2027-04-30 | OAuth paths added, token path kept |
@@ -41,10 +41,10 @@ server. **Nothing in this round was exercised against a live vendor API.**
 | `qdrant` | unverified | `points/search` is deprecated | Moved to the Query API |
 | `sap` | unverified | `APIKey` is the sandbox convention only. Real tenants use a communication user | Basic auth and CSRF added (moderate confidence) |
 | `servicenow` | unverified | `sysparm_query` was not URL-encoded. `created_on` is not a field | Fixed |
-| `gcs` | unverified | OK. Cannot page past the first page | Follow-up only |
+| `gcs` | unverified | OK. Cannot page past the first page | Pagination added in the follow-up round |
 | `linear`, `resend`, `redis`, `google-sheets` | unverified | OK against current docs | No change |
-| `websearch` | unverified | Uncertain: scrapes an undocumented DuckDuckGo HTML page through Jina Reader | No change |
-| `abra`, `helios` | unverified | Paths do not match the public APIs found (evidence below) | **Not changed: owner's decision** |
+| `websearch` | unverified | Uncertain: scrapes an undocumented DuckDuckGo HTML page through Jina Reader | Follow-up round: fails loudly, points at tavily/exa/firecrawl |
+| `abra`, `helios` | unverified | Paths do not match the public APIs found (evidence below) | Rewritten in the follow-up round against ABRA Gen help and the Inuvio OpenAPI specs |
 
 ---
 
@@ -414,7 +414,7 @@ Source: https://docs.tavily.com/documentation/api-reference/endpoint/search
     by Jina Reader. There is no contract to verify against, and it breaks if
     DuckDuckGo serves a CAPTCHA.
 
-## abra and helios: evidence, no change
+## abra and helios: evidence, no change (superseded by the follow-up round)
 
 Both connectors build `${BASE_URL}/api/v1/...` paths and expect an
 `{items: [...]}` response with snake_case fields. Neither matches a public
@@ -478,11 +478,11 @@ docs are complete. Before anyone relies on these, run a live smoke test of:
 
 ## Follow-ups
 
-1. **Shopify GraphQL migration.** It needs a deliberate return-shape break;
-   see above.
+1. ~~**Shopify GraphQL migration.**~~ Done for products in the follow-up
+   round; orders and inventory stay on REST.
 2. **SendGrid full contact listing** through the export job
    (`POST /v3/marketing/contacts/exports`).
-3. **gcs `list_objects` pagination.** Accept a `pageToken`.
+3. ~~**gcs `list_objects` pagination.**~~ Done in the follow-up round.
 4. **gdrive writes its service-account private key to a fixed
    `/tmp/_sa_key.pem` through the shell** before signing with `openssl`. It is
    the only connector that does this. That is a
@@ -495,3 +495,177 @@ docs are complete. Before anyone relies on these, run a live smoke test of:
    This round found two shutdowns (Langfuse, Firecrawl) and one silent
    fall-forward (Shopify) by reading docs by hand. A dated `api_version` per
    connector with a staleness report would turn the next one into a warning.
+
+---
+
+# Follow-up round (2026-12-06)
+
+Six items from the list above and from the abra/helios section. Same method:
+every change is pinned by request-shape tests that run the connector in real
+Node with a recording `fetch` and assert URL, method, headers, body and the
+response mapping. They are in `tests/test_connectors_049_followups.py`.
+**Again, nothing was called against a live vendor or tenant.**
+
+## abra: rewritten onto the ABRA Gen Web API
+
+Sources: the ABRA Gen help, Part53_API (25.3), and ABRA's own Eshop Postman
+collection:
+https://help.abra.eu/cs/25.3/G3/Content/Part53_API/URI_structure.htm ,
+https://help.abra.eu/cs/25.3/G3/Content/Part53_API/query_language.htm ,
+https://help.abra.eu/cs/25.3/G3/Content/Part53_API/examples_basic_queries.htm ,
+https://help.abra.eu/cs/25.3/G3/Content/Part53_API/examples_more_queries.htm ,
+https://help.abra.eu/cs/25.3/G3/Content/Part53_API/examples_advanced_queries.htm ,
+https://help.abra.eu/cs/25.3/G3/Content/Part53_API/authentization.htm ,
+https://help.abra.eu/cs/25.3/G3/Content/Part53_API/supported_methods.htm ,
+https://help.abra.eu/cs/25.3/G3/Content/TutorialAPI/TutorialAPI_basic_querying.htm ,
+https://help.abra.eu/extras/eshop.postman_collection/
+
+- URLs are `{TOOL_ABRA_BASE_URL}/{TOOL_ABRA_CONNECTION}/{collection}` with
+  `select` (`as` aliases, dotted links), `where`, `orderby`, `take`. Basic auth
+  over UTF-8 `login:password|token`. **New required env var
+  `TOOL_ABRA_CONNECTION`** (the connection name or alias, `data` in ABRA's
+  examples); new optional `TOOL_ABRA_INVOICE_DOCQUEUE_ID`. Neither is secret.
+- `get_firms(query, limit)` -> `firms`, current records only
+  (`Firm_ID = null and Hidden = 'N'`, as in the Postman collection). Returns
+  `{id, code, name, ico, dic, email, city}`; `code` is new.
+- `get_issued_invoices(firm_id, status, limit, where)` -> `issuedinvoices`.
+  ABRA has no single invoice status field, so a non-empty `status` now fails
+  with guidance and the new `where` argument takes an ABRA condition.
+  Returns `{id, document_number, firm_name, total, currency, status: null,
+  date_issued, date_due}`.
+- `create_issued_invoice(firm_id, rows, due_days, docqueue_id)` -> one POST
+  with `DocQueue_ID`, `Firm_ID`, `DueTerm`, `Rows`. Rows are RowType 1
+  (text + amount): `TotalPrice = quantity * unit_price`, optional
+  `division_id`/`vatrate_id` per row. A document queue is mandatory in ABRA;
+  without one the call fails before the network. Returns
+  `{id, document_number, total}`.
+- `get_orders(firm_id, limit)` -> `receivedorders` (sales orders), `status` =
+  `PMState_ID.Code`.
+- `get_store_cards(query, store_id, limit)` -> `storesubcards` (stock per card
+  and store). Returns `{id, code, name, store_id, store_name, quantity, unit}`.
+- Error bodies `{title, description, error_code}` / `{error}` are surfaced.
+  A `:` in the login and `;` in the password (the documented lock-connection
+  separator) are refused. Response keys are matched case-insensitively.
+
+Not grounded, needs a tenant: apostrophe escaping in string literals is not
+documented, so such input is refused; whether URL `where` accepts `= null`
+(the Postman collection uses it inside a JSON query); that
+`Currency_ID.Code`, `Store_ID.Name`, `receivedorders.Amount` and
+`StoreCard_ID.MainUnitCode` resolve; that `DueTerm` is writable on create;
+a tenant may require `Period_ID` or `VATRate_ID` on rows. `take` is capped at
+500 by us; the docs state no limit.
+
+## helios: rewritten onto the Inuvio REST API
+
+**Product: Helios iNuvio (Asseco Solutions).** The registry already said so,
+and Asseco publishes the OpenAPI 3.0.3 definitions every Inuvio Server serves,
+plus one definition per browse with columns and filter grammar. Every path,
+parameter, column and auth step used is in them, so the connector was
+rewritten, not retired. Sources:
+https://public.helios.eu/inuvio/doc/cs/index.php?title=%C3%9Avod_-_REST_API ,
+https://public.helios.eu/inuvio/doc/cs/index.php?title=P%C5%99ehledy_-_REST_API ,
+https://public.helios.eu/inuvio/api/auth/Inuvio_doc_auth.json ,
+https://public.helios.eu/inuvio/api/system/Inuvio_doc_system.json ,
+https://public.helios.eu/inuvio/api/invoices/Inuvio_doc_api_invoices.json ,
+https://public.helios.eu/inuvio/api/browses/doc-api-browses-{1,2,8,29,959}.json .
+Keboola's open-source Inuvio extractor uses the same `/api/token` and
+`/api/v1/browses/data` calls (https://github.com/keboola/component-ex-helios-inuvio),
+which corroborates the reading but is not a source.
+
+- Auth: `POST /api/token` `{username, password, windowsAuthentication}` ->
+  JWT, sent as Bearer, cached per process, re-issued once on 401. **Env vars
+  are now `TOOL_HELIOS_BASE_URL`, `TOOL_HELIOS_USERNAME`,
+  `TOOL_HELIOS_PASSWORD` (secret, added to `_SENSITIVE_KEYS`),
+  `TOOL_HELIOS_DATABASE` (dbName), optional `TOOL_HELIOS_WINDOWS_AUTH`,
+  `TOOL_HELIOS_INVOICE_SERIES`.** `TOOL_HELIOS_API_KEY` is gone; set alone,
+  it gives a clear error.
+- Reads use browses (`GET /api/v1/browses/data/{dbName}/{n}` with `select`,
+  `filter`, `orderby`, `top`): 1 Organizace, 29 Vydané faktury, 959 Došlé
+  objednávky, 8 Stav skladu, 2 Kmenové karty. Names are resolved with an
+  extra browse-1 `CisloOrg IN (...)` query instead of link names.
+- New shapes:
+  - `get_contacts` -> `{id, number, name, ico, dic, email: null, city}`;
+    TabCisOrg has no e-mail column.
+  - `get_invoices(contact_id, status, limit)` -> `{id, number, contact,
+    contact_number, total (CZK), total_document_currency, currency, status,
+    issued_on, due_on}`. `status` is derived: paid = DatUhrady set; draft =
+    DatRealizace empty; overdue = realised, unpaid, Splatnost past; issued =
+    the rest.
+  - `create_invoice(contact_id, items, due_days, document_type)` -> Issued
+    Invoices API POST, then GET by id; returns `{id, number, total[,
+    warnings]}`. Items are `freeItem`s, `unit_price` is net of VAT,
+    optional `vat_rate`.
+  - `get_orders(status, limit)` -> `{id, number, series, contact, total,
+    currency, status (Stav code), fulfilled, created_on}`.
+  - `get_stock(product_code, warehouse_id, limit)` -> `{product_code,
+    product_group, product_name, warehouse (IDSklad number), quantity,
+    available, unit}`.
+
+Not grounded / needs a licensed server: the System API and Issued Invoices
+API licences must be active; the Kernel session timeout (the 401 retry
+assumes that is how expiry shows); the exact value types of date columns;
+whether the order `Stav` codes are what users filter by. The dashboard's
+integration form still lists `TOOL_HELIOS_API_KEY` and lacks
+`TOOL_ABRA_CONNECTION`; the dashboard was out of scope for this round.
+
+## shopify: products on GraphQL, orders on REST
+
+Products moved because the REST Product reference says "Listing, creating,
+updating, and deleting products is deprecated as of REST API 2024-04"
+(https://shopify.dev/docs/api/admin-rest/latest/resources/product). Order,
+Location and InventoryLevel carry only the general "legacy" banner
+(https://shopify.dev/docs/api/admin-rest), so `get_orders`, `get_order` and
+`update_inventory` stay on REST 2026-10.
+
+- `get_products` -> `products(first, query)`; `first` = limit (default 50,
+  max 250, https://shopify.dev/docs/api/usage/pagination-graphql); filters
+  become search syntax. Shape unchanged.
+- `get_product` -> `product(id)`, mapped back to the REST object.
+- `create_product` -> `productCreate` + `productVariantsBulkCreate`
+  (REMOVE_STANDALONE_VARIANT) or `productVariantsBulkUpdate` for one
+  option-less variant. Returns `{id, title, handle}` plus `warnings` for
+  input fields with no GraphQL mapping.
+- **Not mappable, absent from `get_product`:** variant `grams`, `weight`,
+  `weight_unit`, `fulfillment_service`, `inventory_management`,
+  `requires_shipping`, `old_inventory_quantity`, `image_id`; product
+  `published_scope`; image `variant_ids`, `created_at`, `updated_at`. Image
+  ids are MediaImage gids. Variants and media are read up to 250.
+- Docs: the `products`, `product`, `Product`, `ProductVariant`,
+  `productCreate`, `productVariantsBulkCreate`, `productVariantsBulkUpdate`,
+  `ProductCreateInput`, `ProductVariantsBulkInput` pages under
+  https://shopify.dev/docs/api/admin-graphql/2026-10/ .
+
+## gcs: list_objects pages
+
+`list_objects(bucket, prefix, max_results=100, page_token)` follows
+`nextPageToken`, asking for `maxResults = min(1000, remaining)` per page, and
+returns `{objects, nextPageToken}` so a caller can resume. The total is
+capped at 10000 and at 100 pages. Source:
+https://docs.cloud.google.com/storage/docs/json_api/v1/objects/list .
+
+## websearch: honest failure
+
+Not rewritten to a paid API. It still scrapes DuckDuckGo's HTML page through
+Jina Reader (https://jina.ai/reader), which has no contract. It now never
+returns an empty list for a broken page: `RATE_LIMIT` on 429/402,
+`READER_ERROR` on other reader failures, `PAGE_SHAPE` when the page is
+empty, has no result blocks, or has only ads. Every error names **tavily,
+exa and firecrawl as the supported search connectors**, as does the registry
+description. Three templates that use it got comments saying the same.
+
+## Templates and hub
+
+No bundled template or hub entry uses `abra` or `helios`. `shopify` appears
+only as a `default_tools` entry (`dynamic_pricing.yaml`) and in hub
+`tools_used`, and its argument names did not change. `gcs` callers that read
+the old bare array now get `{objects, nextPageToken}`; no template calls
+`gcs.list_objects`. The websearch templates keep their arguments.
+
+## Live smoke tests for this round
+
+1. **helios**, on a licensed Inuvio server: login, one browse per function,
+   and one `create_invoice` in a test series.
+2. **abra**, on a tenant: the `= null` firm filter, the dotted-link aliases,
+   and `create_issued_invoice` with the tenant's docqueue (and period/VAT if
+   required).
+3. **shopify `create_product`** with options and variants, on a dev store.
