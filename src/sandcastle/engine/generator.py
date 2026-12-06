@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 
 from sandcastle.engine.dag import parse_yaml_string, validate
-from sandcastle.engine.providers import KNOWN_MODELS
+from sandcastle.engine.providers import KNOWN_MODELS, claude_response_text
 from sandcastle.engine.tools.registry import TOOL_REGISTRY
 
 logger = logging.getLogger(__name__)
@@ -994,7 +994,7 @@ def _parse_response_text(data: dict, *, is_anthropic: bool | None = None) -> str
     if is_anthropic is None:
         is_anthropic = _is_anthropic_provider()
     if is_anthropic:
-        return data["content"][0]["text"]
+        return claude_response_text(data)
     # OpenAI/Ollama format
     return data["choices"][0]["message"]["content"]
 

@@ -37,6 +37,23 @@ class TestRunCodeInSubprocess:
         assert res["status"] == "completed"
         assert res["output"] == 16
 
+    def test_any_all_reversed_are_available(self, tmp_path) -> None:
+        res = _run(
+            run_code_in_subprocess(
+                code=(
+                    "xs = _input['xs']\n"
+                    "result = [any(x > 2 for x in xs), all(x > 0 for x in xs),"
+                    " list(reversed(xs))]"
+                ),
+                input_data={"xs": [1, 2, 3]},
+                step_outputs={},
+                data_dir=str(tmp_path),
+                timeout=15,
+            )
+        )
+        assert res["status"] == "completed"
+        assert res["output"] == [True, True, [3, 2, 1]]
+
     def test_blocklist_violation_rejected(self, tmp_path) -> None:
         res = _run(
             run_code_in_subprocess(

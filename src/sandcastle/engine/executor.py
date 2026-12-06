@@ -35,6 +35,7 @@ from sandcastle.engine.dag import (
 from sandcastle.engine.events import event_bus
 from sandcastle.engine.http_transport import build_pinned_transport as _build_pinned_transport
 from sandcastle.engine.payments import PaymentRefused as _PaymentRefused
+from sandcastle.engine.providers import claude_api_model_id, claude_response_text
 from sandcastle.engine.sandshore import (
     SandshoreError,
     SandshoreRuntime,
@@ -3667,18 +3668,9 @@ async def _execute_llm_step(
     if step.llm_config is not None and step.llm_config.max_tokens is not None:
         max_tokens = step.llm_config.max_tokens
 
-    # Map short aliases to real Anthropic model IDs for direct API calls
-    _CLAUDE_MODEL_ALIASES = {
-        "sonnet": "claude-sonnet-5",
-        "haiku": "claude-haiku-4-5",
-        "opus": "claude-opus-5",
-    }
-
     try:
         if model_info.provider == "claude":
-            api_model = _CLAUDE_MODEL_ALIASES.get(
-                model_info.api_model_id, model_info.api_model_id
-            )
+            api_model = claude_api_model_id(model_info.api_model_id)
             async with httpx.AsyncClient(timeout=step.timeout) as client:
                 resp = await client.post(
                     "https://api.anthropic.com/v1/messages",
@@ -3690,7 +3682,11 @@ async def _execute_llm_step(
                     json={
                         "model": api_model,
                         "max_tokens": max_tokens,
-                        "temperature": temperature,
+                        **(
+                            {"temperature": temperature}
+                            if _claude_accepts_sampling(api_model)
+                            else {}
+                        ),
                         "system": system_prompt,
                         "messages": [{"role": "user", "content": prompt}],
                     },
@@ -3703,7 +3699,7 @@ async def _execute_llm_step(
                     )
                 resp.raise_for_status()
                 data = resp.json()
-                text = data["content"][0]["text"]
+                text = claude_response_text(data)
                 usage = data.get("usage", {})
                 in_tok = usage.get("input_tokens", 0)
                 out_tok = usage.get("output_tokens", 0)
@@ -4107,6 +4103,122 @@ async def _x402_pay_and_retry(
     )
 
 
+# Family, major and an optional one- or two-digit minor. The minor must not run
+# into more digits, so the date in ``claude-sonnet-4-20250514`` is not read as
+# a minor version. Searched, not anchored: Bedrock and Vertex ids carry a
+# prefix (``us.anthropic.claude-sonnet-4-5-...``).
+_CLAUDE_VERSION_RE = re.compile(
+    r"claude-(?:opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?"
+)
+
+
+def _claude_accepts_sampling(api_model: str) -> bool:
+    """True when a Claude model still accepts ``temperature``.
+
+    Opus 4.7 and later, the Sonnet 5 line, Haiku 5.5 and Fable reject sampling
+    parameters with a 400 ("temperature is deprecated for this model"), so an
+    llm step on ``sonnet`` or ``opus`` failed on every call. Models up to the
+    4.6 generation (and Haiku 4.5) still take it and keep the pinned low
+    temperature. An id this cannot read gets no sampling parameters: losing
+    the pinned temperature is harmless, a 400 is not.
+    """
+    model = api_model or ""
+    if "claude-3" in model:
+        return True
+    match = _CLAUDE_VERSION_RE.search(model)
+    if not match:
+        return False
+    major = int(match.group(1))
+    minor = int(match.group(2)) if match.group(2) else 0
+    return major == 3 or (major == 4 and minor <= 6)
+
+
+_FEED_ITEM_LIMIT = 200
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _truncated_text_output(resp: Any, max_chars: int, step_id: str) -> dict[str, Any]:
+    """Wrap a non-JSON HTTP response as text, capped at ``max_chars``."""
+    raw_text = resp.text
+    truncated = len(raw_text) > max_chars
+    if truncated:
+        logger.warning(
+            f"HTTP step '{step_id}': Response truncated from {len(raw_text)} to {max_chars} chars"
+        )
+    return {
+        "status_code": resp.status_code,
+        "text": raw_text[:max_chars],
+        "_truncated": truncated,
+    }
+
+
+def _plain_text(value: str | None) -> str:
+    """Strip markup from a feed field and collapse whitespace."""
+    import html
+
+    text = html.unescape(_HTML_TAG_RE.sub(" ", value or ""))
+    return " ".join(text.split())
+
+
+def _parse_feed(text: str, step_id: str) -> dict[str, Any]:
+    """Parse an RSS 2.0 or Atom document into ``{title, items, count}``.
+
+    Each item is ``{title, link, published, source, summary}``. Parsing goes
+    through defusedxml, so entity-expansion payloads in a hostile feed are
+    rejected instead of expanded. A document that is not a feed yields an
+    ``error`` field and no items, never an exception, so one bad feed in a
+    fan-out cannot fail the run.
+    """
+    from defusedxml import ElementTree as SafeET
+
+    try:
+        root = SafeET.fromstring(text.encode("utf-8") if isinstance(text, str) else text)
+    except Exception as exc:
+        logger.warning(f"HTTP step '{step_id}': response is not a parseable feed: {exc}")
+        return {"title": "", "items": [], "count": 0, "error": f"not a feed: {exc}"}
+
+    def local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
+    def child_text(node: Any, *names: str) -> str:
+        for child in node:
+            if local(child.tag) in names and (child.text or "").strip():
+                return child.text.strip()
+        return ""
+
+    items: list[dict[str, str]] = []
+    if local(root.tag) == "feed":  # Atom
+        feed_title = child_text(root, "title")
+        entries = [e for e in root if local(e.tag) == "entry"]
+        for entry in entries[:_FEED_ITEM_LIMIT]:
+            link = ""
+            for child in entry:
+                if local(child.tag) == "link" and child.get("rel", "alternate") == "alternate":
+                    link = child.get("href", "")
+                    break
+            items.append({
+                "title": _plain_text(child_text(entry, "title")),
+                "link": link,
+                "published": child_text(entry, "published", "updated"),
+                "source": "",
+                "summary": _plain_text(child_text(entry, "summary", "content"))[:1000],
+            })
+    else:  # RSS 2.0 (and RDF-style feeds whose items sit under the root)
+        channel = next((c for c in root if local(c.tag) == "channel"), root)
+        feed_title = child_text(channel, "title")
+        nodes = [n for n in channel if local(n.tag) == "item"]
+        nodes += [n for n in root if local(n.tag) == "item" and channel is not root]
+        for node in nodes[:_FEED_ITEM_LIMIT]:
+            items.append({
+                "title": _plain_text(child_text(node, "title")),
+                "link": child_text(node, "link"),
+                "published": child_text(node, "pubDate", "date", "published"),
+                "source": _plain_text(child_text(node, "source")),
+                "summary": _plain_text(child_text(node, "description", "encoded"))[:1000],
+            })
+    return {"title": _plain_text(feed_title), "items": items, "count": len(items)}
+
+
 async def _execute_http_step(
     step: StepDefinition,
     context: RunContext,
@@ -4349,26 +4461,20 @@ async def _execute_http_step(
             step.id, resp.status_code, len(resp.text),
         )
 
-        # Try to parse as JSON
-        try:
-            output = resp.json()
-            # Expose status_code without changing the existing output shape so that
-            # {steps.X.output} and {steps.X.output.field} references keep working.
-            # setdefault avoids clobbering a real "status_code" field from the API.
-            if isinstance(output, dict):
-                output.setdefault("status_code", resp.status_code)
-        except Exception:
-            raw_text = resp.text
-            truncated = len(raw_text) > 5000
-            if truncated:
-                logger.warning(
-                    f"HTTP step '{step.id}': Response truncated from {len(raw_text)} to 5000 chars"
-                )
-            output = {
-                "status_code": resp.status_code,
-                "text": raw_text[:5000],
-                "_truncated": truncated,
-            }
+        if cfg.parse == "feed":
+            output = _parse_feed(resp.text, step.id)
+            output["status_code"] = resp.status_code
+        else:
+            # Try to parse as JSON
+            try:
+                output = resp.json()
+                # Expose status_code without changing the existing output shape so that
+                # {steps.X.output} and {steps.X.output.field} references keep working.
+                # setdefault avoids clobbering a real "status_code" field from the API.
+                if isinstance(output, dict):
+                    output.setdefault("status_code", resp.status_code)
+            except Exception:
+                output = _truncated_text_output(resp, cfg.max_chars, step.id)
 
         # The receipt is evidence: it goes in the step output, and from there
         # into the effect ledger row (the ledger memoizes result.output), so a
@@ -4396,6 +4502,18 @@ async def _execute_http_step(
                 status="failed",
                 error=f"HTTP {resp.status_code}: {reason}",
                 retryable=resp.status_code not in (400, 401, 403, 404, 422),
+            )
+        if cfg.fail_on_error and cfg.parse == "feed" and output.get("error"):
+            # A 200 with an empty or non-feed body is how news search throttles;
+            # failing (retryable) lets retry: back off and ask again.
+            return StepResult(
+                step_id=step.id,
+                output=output,
+                cost_usd=call_cost,
+                duration_seconds=duration,
+                status="failed",
+                error=f"HTTP {resp.status_code}: {output['error']}",
+                retryable=True,
             )
         return StepResult(
             step_id=step.id,
@@ -6422,7 +6540,7 @@ async def _execute_report_step(
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                markdown_text = data["content"][0]["text"]
+                markdown_text = claude_response_text(data)
                 usage = data.get("usage", {})
                 in_tok = usage.get("input_tokens", 0)
                 out_tok = usage.get("output_tokens", 0)
@@ -6731,6 +6849,9 @@ async def _execute_code_step(
                 "abs": abs,
                 "round": round,
                 "isinstance": isinstance,
+                "any": any,
+                "all": all,
+                "reversed": reversed,
                 "print": print,
                 "None": None,
                 "True": True,
@@ -6974,14 +7095,14 @@ async def _execute_classify_step(
                         "content-type": "application/json",
                     },
                     json={
-                        "model": model_info.api_model_id,
+                        "model": claude_api_model_id(model_info.api_model_id),
                         "max_tokens": 64,
                         "messages": [{"role": "user", "content": classify_prompt}],
                     },
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                raw_category = data["content"][0]["text"].strip().lower()
+                raw_category = claude_response_text(data).strip().lower()
                 usage = data.get("usage", {})
                 in_tok = usage.get("input_tokens", 0)
                 out_tok = usage.get("output_tokens", 0)
@@ -7503,18 +7624,7 @@ async def _execute_sensor_step(
                     try:
                         response_data = resp.json()
                     except Exception:
-                        raw_text = resp.text
-                        truncated = len(raw_text) > 5000
-                        if truncated:
-                            logger.warning(
-                                f"HTTP step '{step.id}': Response truncated from"
-                                f" {len(raw_text)} to 5000 chars"
-                            )
-                        response_data = {
-                            "status_code": resp.status_code,
-                            "text": raw_text[:5000],
-                            "_truncated": truncated,
-                        }
+                        response_data = _truncated_text_output(resp, 5000, step.id)
 
                     # Evaluate condition safely via simpleeval
                     eval_names: dict[str, Any] = {
@@ -7657,14 +7767,14 @@ async def _execute_gate_step(
                                 "content-type": "application/json",
                             },
                             json={
-                                "model": model_info.api_model_id,
+                                "model": claude_api_model_id(model_info.api_model_id),
                                 "max_tokens": 256,
                                 "messages": [{"role": "user", "content": eval_prompt}],
                             },
                         )
                         resp.raise_for_status()
                         data = resp.json()
-                        llm_response = data["content"][0]["text"].strip().lower()
+                        llm_response = claude_response_text(data).strip().lower()
                         usage = data.get("usage", {})
                         in_tok = usage.get("input_tokens", 0)
                         out_tok = usage.get("output_tokens", 0)
@@ -7985,14 +8095,14 @@ async def _run_accept_judge(
                         "content-type": "application/json",
                     },
                     json={
-                        "model": model_info.api_model_id,
+                        "model": claude_api_model_id(model_info.api_model_id),
                         "max_tokens": judge.max_tokens,
                         "messages": [{"role": "user", "content": prompt}],
                     },
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                reply = data["content"][0]["text"]
+                reply = claude_response_text(data)
                 usage = data.get("usage", {})
                 in_tok = usage.get("input_tokens", 0)
                 out_tok = usage.get("output_tokens", 0)
@@ -9460,7 +9570,7 @@ async def _browser_computer_use_mode(
                         "content-type": "application/json",
                     },
                     json={
-                        "model": model_info.api_model_id,
+                        "model": claude_api_model_id(model_info.api_model_id),
                         "max_tokens": 4096,
                         "system": (
                             "You are a browser automation agent. Use the "
@@ -10513,21 +10623,27 @@ async def _prepare_and_run_step(
             "Fan-out step '%s' (type=%s, hybrid=%s): %d items",
             step_id, step.type, is_hybrid, len(items),
         )
-        tasks = [
-            asyncio.create_task(
-                execute_step_with_retry(
-                    step,
-                    child_context(item, i),
-                    sandbox,
-                    storage,
-                    parallel_index=i,
-                    step_overrides=overrides,
-                    workflow=workflow,
-                    depth=depth,
-                )
+        # max_parallel bounds the fan-out (rate-limited APIs answer a burst of
+        # 30 requests with empty bodies); 0 keeps the unbounded default.
+        fan_out_limit = asyncio.Semaphore(step.max_parallel) if step.max_parallel else None
+
+        async def run_item(item: Any, i: int) -> StepResult:
+            call = execute_step_with_retry(
+                step,
+                child_context(item, i),
+                sandbox,
+                storage,
+                parallel_index=i,
+                step_overrides=overrides,
+                workflow=workflow,
+                depth=depth,
             )
-            for i, item in enumerate(items)
-        ]
+            if fan_out_limit is None:
+                return await call
+            async with fan_out_limit:
+                return await call
+
+        tasks = [asyncio.create_task(run_item(item, i)) for i, item in enumerate(items)]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         fan_out_items: list = []

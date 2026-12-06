@@ -180,6 +180,8 @@ class HttpConfig:
     cost_per_call: float = 0.0  # Declared cost per API call (e.g. $0.02 for Imagen)
     fail_on_error: bool = True  # Treat HTTP >= 400 as a failed step (set False to keep legacy pass-through)
     payment: PaymentConfig | None = None  # x402: opt in to paying a 402
+    parse: str = ""  # "" = JSON if possible, else text; "feed" = RSS/Atom -> items
+    max_chars: int = 5000  # cap on a non-JSON text response
 
 
 @dataclass
@@ -711,6 +713,7 @@ class StepDefinition:
     max_turns: int = 10
     timeout: int = 300
     parallel_over: str | None = None
+    max_parallel: int = 0  # cap on concurrent fan-out items; 0 = unbounded
     output_schema: dict | None = None
     retry: RetryConfig | None = None
     fallback: FallbackConfig | None = None
@@ -1311,6 +1314,22 @@ def _parse_payment_config(data: Any) -> PaymentConfig | None:
     )
 
 
+def _parse_int_field(value: Any, default: int, name: str) -> int:
+    """Read an integer workflow field; ``None`` means the default.
+
+    A non-integer value raises a ValueError naming the field, instead of the
+    bare ``int()`` error a workflow author cannot place.
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer, got {value!r}") from exc
+
+
 def _parse_http_config(data: dict | None) -> HttpConfig | None:
     """Parse HTTP step configuration from YAML data."""
     if data is None:
@@ -1325,6 +1344,8 @@ def _parse_http_config(data: dict | None) -> HttpConfig | None:
         cost_per_call=float(data.get("cost_per_call", 0.0)),
         fail_on_error=bool(data.get("fail_on_error", True)),
         payment=_parse_payment_config(data.get("payment")),
+        parse=str(data.get("parse", "") or ""),
+        max_chars=_parse_int_field(data.get("max_chars"), 5000, "http_config.max_chars"),
     )
 
 
@@ -1745,6 +1766,7 @@ def _parse_step(data: dict, defaults: dict) -> StepDefinition:
         max_turns=data.get("max_turns", defaults.get("max_turns", 10)),
         timeout=data.get("timeout", defaults.get("timeout", 300)),
         parallel_over=data.get("parallel_over"),
+        max_parallel=_parse_int_field(data.get("max_parallel"), 0, "max_parallel"),
         output_schema=data.get("output_schema"),
         retry=_parse_retry(data.get("retry")),
         fallback=_parse_fallback(data.get("fallback")),
@@ -1943,6 +1965,27 @@ def _validate_http_payment(step: StepDefinition) -> list[str]:
     return errors
 
 
+VALID_HTTP_PARSE_MODES = {"", "feed"}
+
+
+def _validate_http_response_options(step: StepDefinition) -> list[str]:
+    """Validate ``http_config.parse`` and ``http_config.max_chars``."""
+    cfg = step.http_config
+    if cfg is None:
+        return []
+    errors: list[str] = []
+    if cfg.parse not in VALID_HTTP_PARSE_MODES:
+        errors.append(
+            f"HTTP step '{step.id}': http_config.parse must be 'feed' or omitted, "
+            f"got '{cfg.parse}'"
+        )
+    if not 1 <= cfg.max_chars <= 1_000_000:
+        errors.append(
+            f"HTTP step '{step.id}': http_config.max_chars must be between 1 and 1000000"
+        )
+    return errors
+
+
 def validate(workflow: WorkflowDefinition) -> list[str]:
     """Validate a workflow definition. Returns list of error messages (empty = valid)."""
     errors: list[str] = []
@@ -2012,6 +2055,10 @@ def validate(workflow: WorkflowDefinition) -> list[str]:
                         f"via template variable"
                     )
 
+    for step in workflow.steps:
+        if step.max_parallel < 0:
+            errors.append(f"Step '{step.id}': max_parallel must be >= 0")
+
     # Reject unknown step types
     for step in workflow.steps:
         if step.type not in VALID_STEP_TYPES:
@@ -2038,6 +2085,7 @@ def validate(workflow: WorkflowDefinition) -> list[str]:
             if not step.http_config or not step.http_config.url:
                 errors.append(f"HTTP step '{step.id}' must have http_config with a url")
             errors.extend(_validate_http_payment(step))
+            errors.extend(_validate_http_response_options(step))
         elif step.type == "code":
             if not step.code_config or not step.code_config.code:
                 errors.append(f"Code step '{step.id}' must have code_config with code")

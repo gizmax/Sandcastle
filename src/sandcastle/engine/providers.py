@@ -641,3 +641,35 @@ def get_failover() -> ProviderFailover:
             if _failover_instance is None:
                 _failover_instance = ProviderFailover()
     return _failover_instance
+
+
+def claude_response_text(data: dict) -> str:
+    """Join the text blocks of a Messages API response.
+
+    Models with adaptive thinking on by default (Sonnet 5, Opus 5 and later)
+    put a ``thinking`` block first, so ``content[0]["text"]`` raises KeyError.
+    """
+    texts = [
+        block.get("text", "")
+        for block in data["content"] or []
+        if block.get("type", "text") == "text"
+    ]
+    if not texts:
+        # No text at all (e.g. max_tokens spent on thinking) is an error the
+        # caller must see, not an empty answer.
+        raise KeyError("Claude response has no text block")
+    return "".join(texts)
+
+
+# Bare tier aliases map to a concrete Anthropic model id for direct API calls;
+# the API itself does not know "sonnet" and answers 404.
+CLAUDE_MODEL_ALIASES = {
+    "sonnet": "claude-sonnet-5",
+    "haiku": "claude-haiku-4-5",
+    "opus": "claude-opus-5",
+}
+
+
+def claude_api_model_id(api_model_id: str) -> str:
+    """Return the Messages API model id for a Claude ``api_model_id``."""
+    return CLAUDE_MODEL_ALIASES.get(api_model_id, api_model_id)
