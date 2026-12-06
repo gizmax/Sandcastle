@@ -67,13 +67,14 @@ def test_build_tool_definitions_text_editor_shape() -> None:
     config = ComputerUseConfig(tools=["text_editor"])
     defs = build_tool_definitions(config)
     assert defs == [
-        {"type": "text_editor_20250124", "name": "str_replace_editor"}
+        {"type": "text_editor_20250728", "name": "str_replace_based_edit_tool"}
     ]
 
 
 def test_build_tool_definitions_computer_shape() -> None:
     config = ComputerUseConfig(
-        tools=["computer"], display_width_px=1440, display_height_px=900
+        tools=["computer"], display_width_px=1440, display_height_px=900,
+        model="claude-sonnet-4-6",
     )
     defs = build_tool_definitions(config)
     assert defs == [
@@ -93,14 +94,61 @@ def test_build_tool_definitions_computer_shape() -> None:
 
 @pytest.mark.parametrize(
     "model",
-    ["claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5"],
+    ["claude-opus-4-7", "claude-sonnet-4-6", "claude-opus-4-8", "claude-opus-5",
+     "claude-sonnet-5", "claude-fable-5-1", "claude-opus-4-5-20251101"],
 )
 def test_build_beta_header_new_models(model: str) -> None:
     assert build_beta_header(model) == BETA_HEADER_2025_11_24
 
 
-def test_build_beta_header_older_sonnet() -> None:
-    assert build_beta_header("claude-sonnet-4-5") == BETA_HEADER_2025_01_24
+@pytest.mark.parametrize(
+    "model", ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-haiku-4-5-20251001"]
+)
+def test_build_beta_header_older_models(model: str) -> None:
+    # Sonnet 4.5 and Haiku 4.5 are documented on computer_20250124.
+    assert build_beta_header(model) == BETA_HEADER_2025_01_24
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2",
+     "claude-mythos-5-2", "anthropic.claude-sonnet-5-5"],
+)
+def test_toolset_models_get_the_stable_toolset_without_header(model: str) -> None:
+    from sandcastle.engine.computer_use import computer_tool_spec
+
+    assert build_beta_header(model) == ""
+    tool, header = computer_tool_spec(model, 1280, 800)
+    assert tool == {"type": "computer_toolset_20260801"}
+    assert header is None
+    defs = build_tool_definitions(ComputerUseConfig(tools=["computer"], model=model))
+    assert defs == [{"type": "computer_toolset_20260801"}]
+
+
+def test_computer_action_reads_beta_tool_and_toolset_member_blocks() -> None:
+    from sandcastle.engine.computer_use import computer_action, computer_tool_result
+
+    beta = {"type": "tool_use", "id": "t1", "name": "computer",
+            "input": {"action": "left_click", "coordinate": [5, 6]}}
+    member = {"type": "tool_use", "id": "t2", "name": "left_click",
+              "toolset_name": "computer", "input": {"coordinate": [5, 6]}}
+    assert computer_action(beta) == ("left_click", beta["input"])
+    assert computer_action(member) == ("left_click", member["input"])
+    assert computer_action({"type": "text", "text": "hi"}) is None
+    assert computer_action({"type": "tool_use", "id": "t3", "name": "other", "input": {}}) is None
+
+    assert computer_tool_result(beta, "ok") == {
+        "type": "tool_result", "tool_use_id": "t1", "content": "ok"}
+    assert computer_tool_result(member, "ok") == {
+        "type": "tool_result", "tool_use_id": "t2", "content": "ok",
+        "toolset_name": "computer"}
+
+
+def test_should_pause_for_toolset_member() -> None:
+    config = ComputerUseConfig(require_human_approval_for=["computer.left_click"])
+    member = {"type": "tool_use", "name": "left_click", "toolset_name": "computer",
+              "input": {"coordinate": [1, 2]}}
+    assert should_pause_for_approval(member, config) is True
 
 
 # ---------------------------------------------------------------------------

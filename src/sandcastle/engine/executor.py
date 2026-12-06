@@ -9555,6 +9555,28 @@ async def _browser_computer_use_mode(
 
     last_result = None
 
+    # The computer tool version (and whether a beta header is needed) depends
+    # on the model: the 5.5 generation accepts only the stable toolset.
+    from sandcastle.engine.computer_use import (
+        computer_action,
+        computer_tool_result,
+        computer_tool_spec,
+    )
+
+    cu_model = claude_api_model_id(model_info.api_model_id)
+    computer_tool, cu_beta = computer_tool_spec(
+        cu_model, cfg.viewport_width, cfg.viewport_height
+    )
+    if computer_tool.get("name") == "computer":
+        computer_tool["display_number"] = 1
+    cu_headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    if cu_beta:
+        cu_headers["anthropic-beta"] = cu_beta
+
     while time.monotonic() < deadline and action_count < max_actions:
         iteration += 1
         # Call Claude with computer_use tool
@@ -9562,14 +9584,9 @@ async def _browser_computer_use_mode(
             async with httpx.AsyncClient(timeout=60) as client:
                 resp = await client.post(
                     "https://api.anthropic.com/v1/messages",
-                    headers={
-                        "x-api-key": api_key,
-                        "anthropic-version": "2023-06-01",
-                        "anthropic-beta": "computer-use-2025-01-24",
-                        "content-type": "application/json",
-                    },
+                    headers=cu_headers,
                     json={
-                        "model": claude_api_model_id(model_info.api_model_id),
+                        "model": cu_model,
                         "max_tokens": 4096,
                         "system": (
                             "You are a browser automation agent. Use the "
@@ -9577,15 +9594,7 @@ async def _browser_computer_use_mode(
                             "When the task is complete, respond with a "
                             "text block containing ONLY the result."
                         ),
-                        "tools": [
-                            {
-                                "type": "computer_20250124",
-                                "name": "computer",
-                                "display_width_px": cfg.viewport_width,
-                                "display_height_px": cfg.viewport_height,
-                                "display_number": 1,
-                            }
-                        ],
+                        "tools": [computer_tool],
                         "messages": messages,
                     },
                 )
@@ -9664,11 +9673,11 @@ async def _browser_computer_use_mode(
         tool_results = []
 
         for block in content_blocks:
-            if block.get("type") != "tool_use":
+            parsed_action = computer_action(block)
+            if parsed_action is None:
                 continue
 
-            tool_input = block.get("input", {})
-            action_type = tool_input.get("action", "")
+            action_type, tool_input = parsed_action
             action_count += 1
 
             action_script = _build_computer_use_action_script(
@@ -9727,13 +9736,7 @@ async def _browser_computer_use_mode(
                     }
                 )
 
-            tool_results.append(
-                {
-                    "type": "tool_result",
-                    "tool_use_id": block["id"],
-                    "content": tool_result_content,
-                }
-            )
+            tool_results.append(computer_tool_result(block, tool_result_content))
 
         messages.append(
             {
