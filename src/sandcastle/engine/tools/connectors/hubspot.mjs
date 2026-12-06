@@ -7,6 +7,15 @@
 
 const TOKEN = process.env.TOOL_HUBSPOT_API_KEY || "";
 const BASE = "https://api.hubapi.com";
+// HubSpot moved to date-based API versions (/YYYY-MM/, each supported for at
+// least 18 months). The CRM objects reference now documents
+// /crm/objects/2026-09/{object} in place of /crm/v3/objects/{object}.
+// https://developers.hubspot.com/changelog/introducing-date-based-api-versioning
+// https://developers.hubspot.com/docs/api-reference/latest/crm/objects/contacts/guide
+export const CRM_VERSION = "2026-09";
+const OBJECTS = `/crm/objects/${CRM_VERSION}`;
+// Requested explicitly: the default property set does not include company.
+const CONTACT_PROPERTIES = ["email", "firstname", "lastname", "company"];
 
 async function api(path, method = "GET", body = null) {
   const controller = new AbortController();
@@ -31,7 +40,7 @@ async function api(path, method = "GET", body = null) {
 
 export async function get_contacts(query = "", limit = 20) {
   if (query) {
-    const data = await api("/crm/v3/objects/contacts/search", "POST", {
+    const data = await api(`${OBJECTS}/contacts/search`, "POST", {
       filterGroups: [{
         filters: [{
           propertyName: "email",
@@ -39,11 +48,14 @@ export async function get_contacts(query = "", limit = 20) {
           value: query,
         }],
       }],
+      properties: CONTACT_PROPERTIES,
       limit,
     });
     return data.results.map(formatContact);
   }
-  const data = await api(`/crm/v3/objects/contacts?limit=${limit}`);
+  const data = await api(
+    `${OBJECTS}/contacts?limit=${limit}&properties=${CONTACT_PROPERTIES.join(",")}`,
+  );
   return data.results.map(formatContact);
 }
 
@@ -62,7 +74,7 @@ export async function create_contact(email, firstname = "", lastname = "", compa
   if (firstname) properties.firstname = firstname;
   if (lastname) properties.lastname = lastname;
   if (company) properties.company = company;
-  const data = await api("/crm/v3/objects/contacts", "POST", { properties });
+  const data = await api(`${OBJECTS}/contacts`, "POST", { properties });
   return { id: data.id, ...data.properties };
 }
 
@@ -71,7 +83,7 @@ export async function create_deal(dealname, amount = null, pipeline = "default",
   if (amount !== null) properties.amount = String(amount);
   if (pipeline) properties.pipeline = pipeline;
   if (dealstage) properties.dealstage = dealstage;
-  const data = await api("/crm/v3/objects/deals", "POST", { properties });
+  const data = await api(`${OBJECTS}/deals`, "POST", { properties });
   return { id: data.id, ...data.properties };
 }
 

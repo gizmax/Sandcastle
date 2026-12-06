@@ -1265,3 +1265,85 @@ class TestSupabaseKeys:
         assert c["url"] == "https://xyz.supabase.co/storage/v1/object/docs/a.txt"
         assert c["headers"]["apikey"] == "sb_secret_abc123"
         assert "authorization" not in c["headers"]
+
+
+# ---------------------------------------------------------------------------
+# hubspot - /crm/v3/objects -> date-versioned /crm/objects/2026-09
+# ---------------------------------------------------------------------------
+
+HUBSPOT_ENV = {"TOOL_HUBSPOT_API_KEY": "pat-na1-x"}
+_HS_CONTACT = {
+    "id": "1",
+    "properties": {"email": "a@b.cz", "firstname": "A", "lastname": "B", "company": "C"},
+}
+
+
+class TestHubSpot:
+    def test_search_uses_date_versioned_path_and_requests_properties(self):
+        out = call(
+            "hubspot",
+            "get_contacts",
+            ["b.cz", 5],
+            env=HUBSPOT_ENV,
+            responses=[{"status": 200, "body": {"results": [_HS_CONTACT]}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://api.hubapi.com/crm/objects/2026-09/contacts/search"
+        assert c["method"] == "POST"
+        assert c["headers"]["authorization"] == "Bearer pat-na1-x"
+        assert c["json"] == {
+            "filterGroups": [
+                {
+                    "filters": [
+                        {"propertyName": "email", "operator": "CONTAINS_TOKEN", "value": "b.cz"}
+                    ]
+                }
+            ],
+            "properties": ["email", "firstname", "lastname", "company"],
+            "limit": 5,
+        }
+        assert out["result"] == [
+            {"id": "1", "email": "a@b.cz", "firstname": "A", "lastname": "B", "company": "C"}
+        ]
+
+    def test_list_uses_date_versioned_path(self):
+        out = call(
+            "hubspot",
+            "get_contacts",
+            [],
+            env=HUBSPOT_ENV,
+            responses=[{"status": 200, "body": {"results": []}}],
+        )
+        assert out["calls"][0]["url"] == (
+            "https://api.hubapi.com/crm/objects/2026-09/contacts"
+            "?limit=20&properties=email,firstname,lastname,company"
+        )
+
+    def test_create_contact_and_deal_use_date_versioned_paths(self):
+        c = call(
+            "hubspot",
+            "create_contact",
+            ["a@b.cz", "A"],
+            env=HUBSPOT_ENV,
+            responses=[{"status": 201, "body": _HS_CONTACT}],
+        )
+        assert c["calls"][0]["url"] == "https://api.hubapi.com/crm/objects/2026-09/contacts"
+        assert c["calls"][0]["json"] == {"properties": {"email": "a@b.cz", "firstname": "A"}}
+        d = call(
+            "hubspot",
+            "create_deal",
+            ["Big", 100, "default", "appointmentscheduled"],
+            env=HUBSPOT_ENV,
+            responses=[{"status": 201, "body": {"id": "9", "properties": {"dealname": "Big"}}}],
+        )
+        assert d["calls"][0]["url"] == "https://api.hubapi.com/crm/objects/2026-09/deals"
+        assert d["calls"][0]["json"] == {
+            "properties": {
+                "dealname": "Big",
+                "amount": "100",
+                "pipeline": "default",
+                "dealstage": "appointmentscheduled",
+            }
+        }
+        assert d["result"] == {"id": "9", "dealname": "Big"}
