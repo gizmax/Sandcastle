@@ -206,7 +206,35 @@ def test_parse_pptx_fallback_empty(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# PDF parsing - mocked fitz
+# PDF parsing - real pymupdf
+# ---------------------------------------------------------------------------
+
+
+def test_parse_real_pdf_with_installed_pymupdf(tmp_path):
+    """End to end against the installed pymupdf: every other PDF test mocks it."""
+    pymupdf = pytest.importorskip("pymupdf")
+    from sandcastle.engine.docparse import _pdf_to_images, parse_document
+
+    doc = pymupdf.open()
+    for text in ("First page title", "Second page body"):
+        page = doc.new_page()
+        page.insert_text((72, 72), text, fontsize=14)
+    path = tmp_path / "real.pdf"
+    doc.save(str(path))
+    doc.close()
+
+    result = parse_document(str(path), output_format="text")
+    assert "First page title" in result.text
+    assert "Second page body" in result.text
+    assert result.metadata["content_type"] == "application/pdf"
+
+    images = _pdf_to_images(str(path), "2")
+    assert len(images) == 1
+    assert images[0].startswith(b"\x89PNG")
+
+
+# ---------------------------------------------------------------------------
+# PDF parsing - mocked pymupdf
 # ---------------------------------------------------------------------------
 
 
@@ -217,7 +245,7 @@ def test_parse_pdf_requires_pymupdf(tmp_path):
     f = tmp_path / "doc.pdf"
     f.write_bytes(b"%PDF-1.4")
 
-    with patch.dict("sys.modules", {"fitz": None}):
+    with patch.dict("sys.modules", {"pymupdf": None}):
         with pytest.raises(ImportError, match="pymupdf"):
             _parse_pdf(f, "text", None, False)
 
@@ -247,7 +275,7 @@ def test_parse_pdf_with_mock_fitz(tmp_path):
     mock_fitz.open.return_value = mock_doc
     mock_fitz.TEXT_PRESERVE_WHITESPACE = 1
 
-    with patch.dict("sys.modules", {"fitz": mock_fitz}):
+    with patch.dict("sys.modules", {"pymupdf": mock_fitz}):
         result = _parse_pdf(f, "text", None, False)
 
     assert result.format == "text"
@@ -275,7 +303,7 @@ def test_parse_pdf_page_range_filtering(tmp_path):
     mock_fitz.open.return_value = mock_doc
     mock_fitz.TEXT_PRESERVE_WHITESPACE = 1
 
-    with patch.dict("sys.modules", {"fitz": mock_fitz}):
+    with patch.dict("sys.modules", {"pymupdf": mock_fitz}):
         result = _parse_pdf(f, "text", "1-2", False)
 
     assert result.pages == 2
@@ -326,7 +354,7 @@ def test_screenshot_page_requires_pymupdf(tmp_path):
     """screenshot_page raises ImportError when pymupdf is not installed."""
     from sandcastle.engine.docparse import screenshot_page
 
-    with patch.dict("sys.modules", {"fitz": None}):
+    with patch.dict("sys.modules", {"pymupdf": None}):
         with pytest.raises(ImportError, match="pymupdf"):
             screenshot_page(str(tmp_path / "test.pdf"))
 
@@ -343,7 +371,7 @@ def test_screenshot_page_out_of_range(tmp_path):
     mock_fitz = MagicMock()
     mock_fitz.open.return_value = mock_doc
 
-    with patch.dict("sys.modules", {"fitz": mock_fitz}):
+    with patch.dict("sys.modules", {"pymupdf": mock_fitz}):
         with pytest.raises(ValueError, match="out of range"):
             screenshot_page(str(f), page=5)
 
@@ -368,7 +396,7 @@ def test_screenshot_page_returns_bytes(tmp_path):
     mock_fitz = MagicMock()
     mock_fitz.open.return_value = mock_doc
 
-    with patch.dict("sys.modules", {"fitz": mock_fitz}):
+    with patch.dict("sys.modules", {"pymupdf": mock_fitz}):
         result = screenshot_page(str(f), page=0, dpi=72)
 
     assert isinstance(result, bytes)
@@ -395,7 +423,7 @@ def test_extract_page_markdown_heading_large_font():
     mock_fitz.TEXT_PRESERVE_WHITESPACE = 1
     mock_page.get_text = MagicMock(return_value=mock_blocks_result)
 
-    with patch.dict("sys.modules", {"fitz": mock_fitz}):
+    with patch.dict("sys.modules", {"pymupdf": mock_fitz}):
         result = _extract_page_markdown(mock_page, 1)
 
     assert result == "# Big Title"
@@ -416,7 +444,7 @@ def test_extract_page_markdown_bold_text():
     mock_fitz = MagicMock()
     mock_fitz.TEXT_PRESERVE_WHITESPACE = 1
 
-    with patch.dict("sys.modules", {"fitz": mock_fitz}):
+    with patch.dict("sys.modules", {"pymupdf": mock_fitz}):
         result = _extract_page_markdown(mock_page, 1)
 
     assert result == "**Bold Text**"
