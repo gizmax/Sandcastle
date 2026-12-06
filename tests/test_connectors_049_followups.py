@@ -342,3 +342,333 @@ class TestWebsearchHonestFailures:
         for name in ("tavily", "exa", "firecrawl"):
             assert name in desc
             assert name in TOOL_REGISTRY and not TOOL_REGISTRY[name].retired
+
+
+# ---------------------------------------------------------------------------
+# shopify - product functions on the GraphQL Admin API, the rest stays REST
+# ---------------------------------------------------------------------------
+
+SHOPIFY_ENV = {"TOOL_SHOPIFY_STORE": "acme", "TOOL_SHOPIFY_ACCESS_TOKEN": "shpat_x"}
+_GQL = "https://acme.myshopify.com/admin/api/2026-10/graphql.json"
+
+
+def _gql(data):
+    return {"status": 200, "body": {"data": data}}
+
+
+def _assert_gql_call(c):
+    assert c["url"] == _GQL
+    assert c["method"] == "POST"
+    assert c["headers"]["x-shopify-access-token"] == "shpat_x"
+    assert c["headers"]["content-type"] == "application/json"
+    assert set(c["json"]) == {"query", "variables"}
+
+
+_GQL_PRODUCT = {
+    "id": "gid://shopify/Product/632910392",
+    "legacyResourceId": "632910392",
+    "title": "IPod Nano - 8GB",
+    "descriptionHtml": "<p>It's the small iPod.</p>",
+    "vendor": "Apple",
+    "productType": "Cult Products",
+    "createdAt": "2026-11-01T10:00:00Z",
+    "handle": "ipod-nano",
+    "updatedAt": "2026-11-02T10:00:00Z",
+    "publishedAt": None,
+    "templateSuffix": None,
+    "status": "ACTIVE",
+    "tags": ["Emotive", "Flash Memory"],
+    "options": [
+        {"id": "gid://shopify/ProductOption/594680422", "name": "Color", "position": 1,
+         "values": ["Pink", "Red"]},
+    ],
+    "variants": {"nodes": [
+        {
+            "id": "gid://shopify/ProductVariant/808950810",
+            "legacyResourceId": "808950810",
+            "title": "Pink",
+            "price": "199.00",
+            "sku": "IPOD2008PINK",
+            "position": 1,
+            "inventoryPolicy": "CONTINUE",
+            "compareAtPrice": None,
+            "selectedOptions": [{"name": "Color", "value": "Pink"}],
+            "createdAt": "2026-11-01T10:00:00Z",
+            "updatedAt": "2026-11-02T10:00:00Z",
+            "taxable": True,
+            "inventoryQuantity": 10,
+            "barcodes": {"nodes": [{"value": "1234_pink"}]},
+            "inventoryItem": {"legacyResourceId": "808950810"},
+        },
+    ]},
+    "media": {"nodes": [
+        {"id": "gid://shopify/MediaImage/1", "alt": "front",
+         "image": {"url": "https://cdn.shopify.com/a.jpg", "altText": "Front",
+                   "width": 100, "height": 120}},
+        {},  # a non-image medium (e.g. Video) selects no fields
+    ]},
+}
+
+
+class TestShopifyGraphQL:
+    def test_get_products_request_and_mapping(self):
+        out = call(
+            "shopify",
+            "get_products",
+            [{"limit": 5, "collection_id": 841564295, "vendor": "Acme Co"}],
+            env=SHOPIFY_ENV,
+            responses=[_gql({"products": {"nodes": [{
+                "legacyResourceId": "632910392", "title": "IPod Nano - 8GB",
+                "status": "ACTIVE", "vendor": "Apple", "productType": "Cult Products",
+                "createdAt": "2026-11-01T10:00:00Z", "variantsCount": {"count": 4},
+            }]}})],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        _assert_gql_call(c)
+        assert "products(first: $first, query: $query)" in c["json"]["query"]
+        assert c["json"]["variables"] == {
+            "first": 5,
+            "query": 'collection_id:841564295 AND vendor:"Acme Co"',
+        }
+        assert out["result"] == [{
+            "id": 632910392, "title": "IPod Nano - 8GB", "status": "active",
+            "vendor": "Apple", "product_type": "Cult Products", "variants": 4,
+            "created_at": "2026-11-01T10:00:00Z",
+        }]
+
+    def test_get_products_defaults_and_caps_page_size(self):
+        out = call("shopify", "get_products", [{}], env=SHOPIFY_ENV,
+                   responses=[_gql({"products": {"nodes": []}})])
+        assert out["calls"][0]["json"]["variables"] == {"first": 50, "query": None}
+        out = call("shopify", "get_products", [{"limit": 1000}], env=SHOPIFY_ENV,
+                   responses=[_gql({"products": {"nodes": []}})])
+        assert out["calls"][0]["json"]["variables"]["first"] == 250
+
+    def test_get_product_maps_back_to_the_rest_shape(self):
+        out = call("shopify", "get_product", ["632910392"], env=SHOPIFY_ENV,
+                   responses=[_gql({"product": _GQL_PRODUCT})])
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        _assert_gql_call(c)
+        assert c["json"]["variables"] == {"id": "gid://shopify/Product/632910392"}
+        assert "product(id: $id)" in c["json"]["query"]
+        assert out["result"] == {
+            "id": 632910392,
+            "title": "IPod Nano - 8GB",
+            "body_html": "<p>It's the small iPod.</p>",
+            "vendor": "Apple",
+            "product_type": "Cult Products",
+            "created_at": "2026-11-01T10:00:00Z",
+            "handle": "ipod-nano",
+            "updated_at": "2026-11-02T10:00:00Z",
+            "published_at": None,
+            "template_suffix": None,
+            "status": "active",
+            "tags": "Emotive, Flash Memory",
+            "admin_graphql_api_id": "gid://shopify/Product/632910392",
+            "variants": [{
+                "id": 808950810,
+                "product_id": 632910392,
+                "title": "Pink",
+                "price": "199.00",
+                "sku": "IPOD2008PINK",
+                "position": 1,
+                "inventory_policy": "continue",
+                "compare_at_price": None,
+                "created_at": "2026-11-01T10:00:00Z",
+                "updated_at": "2026-11-02T10:00:00Z",
+                "taxable": True,
+                "barcode": "1234_pink",
+                "inventory_item_id": 808950810,
+                "inventory_quantity": 10,
+                "admin_graphql_api_id": "gid://shopify/ProductVariant/808950810",
+                "option1": "Pink",
+                "option2": None,
+                "option3": None,
+            }],
+            "options": [{"id": "gid://shopify/ProductOption/594680422",
+                         "product_id": 632910392, "name": "Color", "position": 1,
+                         "values": ["Pink", "Red"]}],
+            "images": [{"id": "gid://shopify/MediaImage/1", "product_id": 632910392,
+                        "position": 1, "alt": "Front", "width": 100, "height": 120,
+                        "src": "https://cdn.shopify.com/a.jpg"}],
+            "image": {"id": "gid://shopify/MediaImage/1", "product_id": 632910392,
+                      "position": 1, "alt": "Front", "width": 100, "height": 120,
+                      "src": "https://cdn.shopify.com/a.jpg"},
+        }
+
+    def test_get_product_accepts_a_gid_and_404s_on_null(self):
+        out = call("shopify", "get_product", ["gid://shopify/Product/1"], env=SHOPIFY_ENV,
+                   responses=[_gql({"product": None})])
+        assert out["calls"][0]["json"]["variables"] == {"id": "gid://shopify/Product/1"}
+        assert not out["ok"]
+        assert out["error"] == "Shopify 404: product gid://shopify/Product/1 not found"
+
+    def test_top_level_errors_on_http_200_are_raised(self):
+        out = call(
+            "shopify", "get_products", [{}], env=SHOPIFY_ENV,
+            responses=[{"status": 200, "body": {"errors": [
+                {"message": "Throttled", "extensions": {"code": "THROTTLED"}},
+            ]}}],
+        )
+        assert not out["ok"]
+        assert out["error"] == "Shopify GraphQL: THROTTLED: Throttled"
+
+    def test_create_product_without_variants(self):
+        out = call(
+            "shopify", "create_product",
+            [{"title": "Burton Custom", "body_html": "<b>Good</b>", "vendor": "Burton",
+              "product_type": "Snowboard", "tags": "Barnes & Noble, Big Air",
+              "status": "draft"}],
+            env=SHOPIFY_ENV,
+            responses=[_gql({"productCreate": {
+                "product": {"id": "gid://shopify/Product/1072481", "legacyResourceId": "1072481",
+                            "title": "Burton Custom", "handle": "burton-custom",
+                            "variants": {"nodes": [{"id": "gid://shopify/ProductVariant/9"}]}},
+                "userErrors": [],
+            }})],
+        )
+        assert out["ok"], out["error"]
+        assert len(out["calls"]) == 1
+        c = out["calls"][0]
+        _assert_gql_call(c)
+        assert "productCreate(product: $product)" in c["json"]["query"]
+        assert c["json"]["variables"] == {"product": {
+            "title": "Burton Custom",
+            "descriptionHtml": "<b>Good</b>",
+            "vendor": "Burton",
+            "productType": "Snowboard",
+            "status": "DRAFT",
+            "tags": ["Barnes & Noble", "Big Air"],
+        }}
+        assert out["result"] == {"id": 1072481, "title": "Burton Custom",
+                                 "handle": "burton-custom"}
+
+    def test_create_product_with_option_variants_uses_bulk_create(self):
+        out = call(
+            "shopify", "create_product",
+            [{
+                "title": "Tee",
+                "options": [{"name": "Size"}],
+                "variants": [
+                    {"option1": "S", "price": "10.00", "sku": "TEE-S"},
+                    {"option1": "M", "price": 12, "compare_at_price": "15.00",
+                     "barcode": "0001", "inventory_policy": "deny", "grams": 200},
+                ],
+                "published_scope": "web",
+            }],
+            env=SHOPIFY_ENV,
+            responses=[
+                _gql({"productCreate": {
+                    "product": {"id": "gid://shopify/Product/7", "legacyResourceId": "7",
+                                "title": "Tee", "handle": "tee",
+                                "variants": {"nodes": [{"id": "gid://shopify/ProductVariant/1"}]}},
+                    "userErrors": [],
+                }}),
+                _gql({"productVariantsBulkCreate": {
+                    "productVariants": [{"id": "a"}, {"id": "b"}], "userErrors": []}}),
+            ],
+        )
+        assert out["ok"], out["error"]
+        create, bulk = out["calls"]
+        assert create["json"]["variables"]["product"] == {
+            "title": "Tee",
+            "productOptions": [{"name": "Size", "values": [{"name": "S"}, {"name": "M"}]}],
+        }
+        _assert_gql_call(bulk)
+        assert "strategy: REMOVE_STANDALONE_VARIANT" in bulk["json"]["query"]
+        assert bulk["json"]["variables"] == {
+            "productId": "gid://shopify/Product/7",
+            "variants": [
+                {"price": "10.00", "inventoryItem": {"sku": "TEE-S"},
+                 "optionValues": [{"optionName": "Size", "name": "S"}]},
+                {"price": "12", "compareAtPrice": "15.00", "inventoryPolicy": "DENY",
+                 "barcodes": [{"value": "0001"}],
+                 "optionValues": [{"optionName": "Size", "name": "M"}]},
+            ],
+        }
+        assert out["result"] == {
+            "id": 7, "title": "Tee", "handle": "tee",
+            "warnings": [
+                "ignored product field 'published_scope' (no GraphQL mapping)",
+                "ignored variant field 'grams' (no GraphQL mapping)",
+            ],
+        }
+
+    def test_single_variant_without_options_updates_the_initial_variant(self):
+        out = call(
+            "shopify", "create_product",
+            [{"title": "Mug", "variants": [{"price": "9.50", "sku": "MUG"}]}],
+            env=SHOPIFY_ENV,
+            responses=[
+                _gql({"productCreate": {
+                    "product": {"id": "gid://shopify/Product/8", "legacyResourceId": "8",
+                                "title": "Mug", "handle": "mug",
+                                "variants": {"nodes": [{"id": "gid://shopify/ProductVariant/80"}]}},
+                    "userErrors": [],
+                }}),
+                _gql({"productVariantsBulkUpdate": {"productVariants": [{"id": "x"}],
+                                                    "userErrors": []}}),
+            ],
+        )
+        assert out["ok"], out["error"]
+        upd = out["calls"][1]
+        assert "productVariantsBulkUpdate(productId: $productId, variants: $variants)" in (
+            upd["json"]["query"]
+        )
+        assert upd["json"]["variables"] == {
+            "productId": "gid://shopify/Product/8",
+            "variants": [{"id": "gid://shopify/ProductVariant/80", "price": "9.50",
+                          "inventoryItem": {"sku": "MUG"}}],
+        }
+
+    def test_user_errors_fail_the_call(self):
+        out = call(
+            "shopify", "create_product", [{"title": "X"}], env=SHOPIFY_ENV,
+            responses=[_gql({"productCreate": {"product": None, "userErrors": [
+                {"field": ["handle"], "message": "Handle has already been taken"}]}})],
+        )
+        assert not out["ok"]
+        assert out["error"] == "Shopify productCreate: handle: Handle has already been taken"
+
+    def test_variant_failure_says_the_product_exists(self):
+        out = call(
+            "shopify", "create_product",
+            [{"title": "Tee", "options": [{"name": "Size"}], "variants": [{"option1": "S"}]}],
+            env=SHOPIFY_ENV,
+            responses=[
+                _gql({"productCreate": {
+                    "product": {"id": "gid://shopify/Product/7", "legacyResourceId": "7",
+                                "title": "Tee", "handle": "tee",
+                                "variants": {"nodes": [{"id": "v"}]}},
+                    "userErrors": [],
+                }}),
+                _gql({"productVariantsBulkCreate": {"productVariants": None, "userErrors": [
+                    {"field": ["variants", "0", "price"], "message": "Price is invalid"}]}}),
+            ],
+        )
+        assert not out["ok"]
+        assert out["error"] == (
+            "Shopify productVariantsBulkCreate: variants.0.price: Price is invalid "
+            "(product 7 was created; its variants were not set)"
+        )
+
+    def test_option_values_without_option_names_fail_before_network(self):
+        out = call("shopify", "create_product",
+                   [{"title": "T", "variants": [{"option1": "S"}]}], env=SHOPIFY_ENV)
+        assert not out["ok"] and "no options[] names them" in out["error"]
+        assert out["calls"] == []
+
+    def test_orders_and_inventory_stay_on_rest(self):
+        out = call("shopify", "get_orders", [{"status": "any", "limit": 2}], env=SHOPIFY_ENV,
+                   responses=[{"status": 200, "body": {"orders": []}}])
+        assert out["calls"][0]["url"] == (
+            "https://acme.myshopify.com/admin/api/2026-10/orders.json?status=any&limit=2"
+        )
+        out = call("shopify", "get_order", ["450789469"], env=SHOPIFY_ENV,
+                   responses=[{"status": 200, "body": {"order": {"id": 450789469}}}])
+        assert out["calls"][0]["url"] == (
+            "https://acme.myshopify.com/admin/api/2026-10/orders/450789469.json"
+        )
+        assert out["result"] == {"id": 450789469}

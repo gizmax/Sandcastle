@@ -935,16 +935,19 @@ SHOPIFY_ENV = {"TOOL_SHOPIFY_STORE": "acme", "TOOL_SHOPIFY_ACCESS_TOKEN": "shpat
 
 class TestShopify:
     def test_get_products_uses_current_stable_version(self):
+        # Products moved to GraphQL in the follow-up round (REST product
+        # endpoints are deprecated since 2024-04); the version pin still holds.
+        # Request shape: tests/test_connectors_049_followups.py::TestShopifyGraphQL.
         out = call(
             "shopify",
             "get_products",
             [{"limit": 5}],
             env=SHOPIFY_ENV,
-            responses=[{"status": 200, "body": {"products": []}}],
+            responses=[{"status": 200, "body": {"data": {"products": {"nodes": []}}}}],
         )
         assert out["ok"], out["error"]
         c = out["calls"][0]
-        assert c["url"] == "https://acme.myshopify.com/admin/api/2026-10/products.json?limit=5"
+        assert c["url"] == "https://acme.myshopify.com/admin/api/2026-10/graphql.json"
         assert c["headers"]["x-shopify-access-token"] == "shpat_x"
 
     def test_no_call_uses_the_retired_version(self):

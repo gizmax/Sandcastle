@@ -2448,12 +2448,18 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
     ),
     "shopify": ToolDefinition(
         name="shopify",
-        description="Shopify Admin API - products, orders, inventory",
+        description=(
+            "Shopify Admin API 2026-10 - products (GraphQL Admin API), orders and"
+            " inventory (REST Admin)"
+        ),
         category="erp",
         functions=[
             ToolFunction(
                 name="get_products",
-                description="List products",
+                description=(
+                    "List products (one page, up to 250). options: limit, collection_id,"
+                    " status, vendor, product_type"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {"options": {"type": "object"}},
