@@ -3084,6 +3084,7 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
         ],
         credential_env_vars=["TOOL_MCP_SERVER_URL"],
+        optional_credential_env_vars=["TOOL_MCP_BEARER_TOKEN"],
         connector_file="mcp-bridge.mjs",
         icon="mcp",
     ),
