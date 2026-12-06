@@ -37,11 +37,16 @@ export async function search(collection, vector, limit = "10", filter = "{}") {
   const vec = typeof vector === "string" ? JSON.parse(vector) : vector;
   const lim = typeof limit === "string" ? parseInt(limit, 10) : limit;
   const fil = typeof filter === "string" ? JSON.parse(filter) : filter;
-  const payload = { vector: vec, limit: lim, with_payload: true };
+  // POST /points/search is deprecated in favour of the Query API
+  // (/points/query, Qdrant >= 1.10), which nests hits under result.points.
+  // https://qdrant.tech/documentation/search/search/
+  // https://api.qdrant.tech/api-reference/search/query-points
+  const payload = { query: vec, limit: lim, with_payload: true };
   if (fil && Object.keys(fil).length > 0) payload.filter = fil;
-  const data = await api(`/collections/${encodeURIComponent(collection)}/points/search`, "POST", payload);
+  const data = await api(`/collections/${encodeURIComponent(collection)}/points/query`, "POST", payload);
+  const hits = Array.isArray(data.result) ? data.result : data.result?.points || [];
   return {
-    results: (data.result || []).map((r) => ({
+    results: hits.map((r) => ({
       id: r.id,
       score: r.score,
       payload: r.payload,

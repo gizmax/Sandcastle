@@ -1918,3 +1918,39 @@ class TestCloudflareKv:
             "https://api.cloudflare.com/client/v4/accounts/acc1/storage/kv/namespaces?per_page=1000"
         )
         assert out["result"] == [{"id": "n", "title": "t"}]
+
+
+# ---------------------------------------------------------------------------
+# qdrant - /points/search deprecated for the Query API (unverified in triage)
+# ---------------------------------------------------------------------------
+
+
+class TestQdrant:
+    def test_search_uses_query_api(self):
+        out = call(
+            "qdrant",
+            "search",
+            ["docs", [0.1, 0.2], "3", {"must": [{"key": "lang", "match": {"value": "cs"}}]}],
+            env={"TOOL_QDRANT_URL": "https://q.example.com/", "TOOL_QDRANT_API_KEY": "qk"},
+            responses=[
+                {
+                    "status": 200,
+                    "body": {
+                        "result": {"points": [{"id": 7, "score": 0.8, "payload": {"t": "x"}}]},
+                        "status": "ok",
+                    },
+                }
+            ],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://q.example.com/collections/docs/points/query"
+        assert c["method"] == "POST"
+        assert c["headers"]["api-key"] == "qk"
+        assert c["json"] == {
+            "query": [0.1, 0.2],
+            "limit": 3,
+            "with_payload": True,
+            "filter": {"must": [{"key": "lang", "match": {"value": "cs"}}]},
+        }
+        assert out["result"]["results"] == [{"id": 7, "score": 0.8, "payload": {"t": "x"}}]
