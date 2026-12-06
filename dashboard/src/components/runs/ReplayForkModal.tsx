@@ -136,14 +136,14 @@ export function ReplayForkModal({
                     <option value="haiku">Haiku</option>
                   </optgroup>
                   <optgroup label="OpenAI">
-                    <option value="openai/codex-mini">Codex Mini</option>
-                    <option value="openai/codex">Codex</option>
+                    <option value="openai/gpt-6.1-terra">GPT-6.1 Terra</option>
+                    <option value="openai/gpt-6.2-sol">GPT-6.2 Sol</option>
                   </optgroup>
                   <optgroup label="MiniMax">
-                    <option value="minimax/m2.5">MiniMax M2.5</option>
+                    <option value="minimax/m4">MiniMax M4</option>
                   </optgroup>
                   <optgroup label="Google">
-                    <option value="google/gemini-2.5-pro">Gemini 2.5 Pro</option>
+                    <option value="google/gemini-3.8-flash">Gemini 3.8 Flash</option>
                   </optgroup>
                 </select>
               </div>

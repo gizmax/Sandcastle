@@ -6572,7 +6572,7 @@ const MOCK_TRANSPARENCY_REPORT = {
   model_usage: [
     { step_id: "scrape", model: "claude-sonnet-4-6", provider: "Anthropic", purpose: "Web content extraction", cost_usd: 0.52 },
     { step_id: "enrich", model: "claude-sonnet-4-6", provider: "Anthropic", purpose: "Data enrichment and structuring", cost_usd: 0.89 },
-    { step_id: "score", model: "claude-haiku-4-20250514", provider: "Anthropic", purpose: "Lead scoring classification", cost_usd: 0.43 },
+    { step_id: "score", model: "claude-haiku-4-5", provider: "Anthropic", purpose: "Lead scoring classification", cost_usd: 0.43 },
   ],
   performance_metrics: {
     total_cost_usd: 1.84,
