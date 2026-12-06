@@ -10047,6 +10047,7 @@ _SENSITIVE_KEYS = frozenset({
     "tool_quickbooks_refresh_token",
     "tool_helios_base_url",
     "tool_helios_api_key",
+    "tool_helios_password",
     "tool_abra_base_url",
     "tool_abra_password",
     "tool_calendly_api_key",

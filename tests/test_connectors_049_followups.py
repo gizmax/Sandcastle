@@ -923,3 +923,338 @@ class TestAbraGen:
         assert tool.optional_credential_env_vars == ["TOOL_ABRA_INVOICE_DOCQUEUE_ID"]
         fn = next(f for f in tool.functions if f.name == "get_issued_invoices")
         assert list(fn.parameters["properties"]) == ["firm_id", "status", "limit", "where"]
+
+
+# ---------------------------------------------------------------------------
+# helios - rewritten onto the Helios iNuvio REST API (public OpenAPI specs)
+# ---------------------------------------------------------------------------
+
+HELIOS_ENV = {
+    "TOOL_HELIOS_BASE_URL": "https://inuvio.example.cz/",
+    "TOOL_HELIOS_USERNAME": "Hetogo",
+    "TOOL_HELIOS_PASSWORD": "Hetogo@12345",
+    "TOOL_HELIOS_DATABASE": "HeO3_Beta",
+}
+_HE = "https://inuvio.example.cz"
+_HE_TOKEN = {"status": 200, "body": {"token": "jwt-1", "licenseSystemAPI": True}}
+
+
+def _rows(*rows):
+    return {"status": 200, "body": {"count": len(rows), "rows": [{"row": r} for r in rows]}}
+
+
+def _assert_login(c, windows=False):
+    assert c["url"] == f"{_HE}/api/token"
+    assert c["method"] == "POST"
+    assert c["headers"]["content-type"] == "application/json"
+    assert c["json"] == {
+        "username": "Hetogo", "password": "Hetogo@12345", "windowsAuthentication": windows,
+    }
+
+
+def _browse(c, ident):
+    assert c["method"] == "GET"
+    assert c["url"].split("?")[0] == f"{_HE}/api/v1/browses/data/HeO3_Beta/{ident}"
+    assert c["headers"]["authorization"] == "Bearer jwt-1"
+    return {k: v[0] for k, v in _query(c["url"]).items()}
+
+
+class TestHeliosInuvio:
+    def test_get_contacts_logs_in_then_reads_browse_1(self):
+        out = call(
+            "helios", "get_contacts", ["O'Brien", 5], env=HELIOS_ENV,
+            responses=[_HE_TOKEN, _rows({
+                "TabCisOrg.ID": 17, "TabCisOrg.CisloOrg": 201, "TabCisOrg.Nazev": "O'Brien s.r.o.",
+                "TabCisOrg.ICO": "12345678", "TabCisOrg.DIC": "CZ12345678",
+                "TabCisOrg.Misto": "Brno",
+            })],
+        )
+        assert out["ok"], out["error"]
+        _assert_login(out["calls"][0])
+        q = _browse(out["calls"][1], 1)
+        assert q == {
+            "select": (
+                "TabCisOrg.ID,TabCisOrg.CisloOrg,TabCisOrg.Nazev,TabCisOrg.ICO,"
+                "TabCisOrg.DIC,TabCisOrg.Misto"
+            ),
+            # Apostrophes doubled, N'' Unicode literals, per the filter grammar.
+            "filter": "(TabCisOrg.Nazev LIKE N'%O''Brien%' OR TabCisOrg.ICO = N'O''Brien')",
+            "orderby": "TabCisOrg.Nazev",
+            "top": "5",
+        }
+        assert out["result"] == [{
+            "id": 17, "number": 201, "name": "O'Brien s.r.o.", "ico": "12345678",
+            "dic": "CZ12345678", "email": None, "city": "Brno",
+        }]
+
+    def test_windows_auth_flag(self):
+        env = {**HELIOS_ENV, "TOOL_HELIOS_WINDOWS_AUTH": "true"}
+        out = call("helios", "get_contacts", [], env=env, responses=[_HE_TOKEN, _rows()])
+        _assert_login(out["calls"][0], windows=True)
+        assert "filter" not in _browse(out["calls"][1], 1)
+
+    def test_expired_token_is_reissued_once(self):
+        out = call(
+            "helios", "get_orders", [], env=HELIOS_ENV,
+            responses=[
+                _HE_TOKEN,
+                {"status": 401, "body": {"title": "Unauthorized", "status": 401}},
+                {"status": 200, "body": {"token": "jwt-1"}},
+                _rows(),
+            ],
+        )
+        assert out["ok"], out["error"]
+        assert [c["url"].split("?")[0] for c in out["calls"]] == [
+            f"{_HE}/api/token",
+            f"{_HE}/api/v1/browses/data/HeO3_Beta/959",
+            f"{_HE}/api/token",
+            f"{_HE}/api/v1/browses/data/HeO3_Beta/959",
+        ]
+        assert out["result"] == []
+
+    def test_login_failure_surfaces_the_error_result(self):
+        out = call(
+            "helios", "get_contacts", [], env=HELIOS_ENV,
+            responses=[{"status": 401, "body": {
+                "type": "auth", "title": "Neplatné jméno nebo heslo", "status": 401,
+                "traceId": "00-ab"}}],
+        )
+        assert not out["ok"]
+        assert out["error"] == (
+            "Helios login failed - Helios API 401: Neplatné jméno nebo heslo; traceId 00-ab"
+        )
+
+    def test_get_invoices_resolves_contact_number_and_names(self):
+        out = call(
+            "helios", "get_invoices", ["17", "overdue", 2], env=HELIOS_ENV,
+            responses=[
+                _HE_TOKEN,
+                {"status": 200, "body": {"row": {"TabCisOrg.CisloOrg": 201}}},
+                _rows({
+                    "TabDokladyZbozi.ID": 9001, "TabDokladyZbozi.ParovaciZnak": "110000123",
+                    "TabDokladyZbozi.CisloOrg": 201, "TabDokladyZbozi.SumaKcPoZao": 1210.0,
+                    "TabDokladyZbozi.SumaValPoZao": 0.0, "TabDokladyZbozi.Mena": "CZK",
+                    "TabDokladyZbozi.DatPovinnostiFa": "2026-10-01T00:00:00",
+                    "TabDokladyZbozi.Splatnost": "2026-10-15T00:00:00",
+                    "TabDokladyZbozi.DatUhrady": None,
+                    "TabDokladyZbozi.DatRealizace": "2026-10-01T00:00:00",
+                }),
+                _rows({"TabCisOrg.CisloOrg": 201, "TabCisOrg.Nazev": "Acme s.r.o."}),
+            ],
+        )
+        assert out["ok"], out["error"]
+        rec = out["calls"][1]
+        assert rec["url"] == (
+            f"{_HE}/api/v1/browses/data/HeO3_Beta/1/17?select=TabCisOrg.CisloOrg"
+        )
+        q = _browse(out["calls"][2], 29)
+        assert q["filter"] == (
+            "(TabDokladyZbozi.DatRealizace IS NOT NULL AND TabDokladyZbozi.DatUhrady IS NULL"
+            " AND TabDokladyZbozi.Splatnost < GETDATE()) AND TabDokladyZbozi.CisloOrg = 201"
+        )
+        assert q["top"] == "2"
+        assert q["select"].split(",") == [
+            "TabDokladyZbozi.ID", "TabDokladyZbozi.ParovaciZnak", "TabDokladyZbozi.CisloOrg",
+            "TabDokladyZbozi.SumaKcPoZao", "TabDokladyZbozi.SumaValPoZao",
+            "TabDokladyZbozi.Mena", "TabDokladyZbozi.DatPovinnostiFa",
+            "TabDokladyZbozi.Splatnost", "TabDokladyZbozi.DatUhrady",
+            "TabDokladyZbozi.DatRealizace",
+        ]
+        names = _browse(out["calls"][3], 1)
+        assert names == {
+            "select": "TabCisOrg.CisloOrg,TabCisOrg.Nazev",
+            "filter": "TabCisOrg.CisloOrg IN (201)",
+            "top": "1",
+        }
+        assert out["result"] == [{
+            "id": 9001, "number": "110000123", "contact": "Acme s.r.o.",
+            "contact_number": 201, "total": 1210.0, "total_document_currency": 0.0,
+            "currency": "CZK", "status": "overdue",
+            "issued_on": "2026-10-01T00:00:00", "due_on": "2026-10-15T00:00:00",
+        }]
+
+    @pytest.mark.parametrize(
+        "status, fragment",
+        [
+            ("draft", "TabDokladyZbozi.DatRealizace IS NULL"),
+            ("paid", "TabDokladyZbozi.DatUhrady IS NOT NULL"),
+            ("issued", "TabDokladyZbozi.Splatnost >= GETDATE()"),
+        ],
+    )
+    def test_invoice_status_filters(self, status, fragment):
+        out = call("helios", "get_invoices", ["", status], env=HELIOS_ENV,
+                   responses=[_HE_TOKEN, _rows()])
+        assert out["ok"], out["error"]
+        assert fragment in _browse(out["calls"][1], 29)["filter"]
+        assert len(out["calls"]) == 2  # no name lookup for an empty page
+
+    def test_unknown_status_and_non_numeric_contact_fail_before_network(self):
+        out = call("helios", "get_invoices", ["", "cancelled"], env=HELIOS_ENV)
+        assert not out["ok"] and "status must be one of" in out["error"]
+        out = call("helios", "get_invoices", ["1 OR 1=1"], env=HELIOS_ENV,
+                   responses=[_HE_TOKEN])
+        assert not out["ok"] and "numeric Helios ID" in out["error"]
+        assert all("/browses/" not in c["url"] for c in out["calls"])
+
+    def test_create_invoice_posts_to_the_invoices_api(self):
+        out = call(
+            "helios", "create_invoice",
+            ["17", [{"description": "Consulting", "quantity": 2, "unit_price": 1500,
+                     "vat_rate": 21},
+                    {"description": "Travel", "unit_price": 99.9}], 30, "110"],
+            env=HELIOS_ENV,
+            responses=[
+                _HE_TOKEN,
+                {"status": 201, "body": {"invoiceId": 9002, "items": [], "warnings": []}},
+                {"status": 200, "body": {"invoices": [{
+                    "invoiceId": 9002, "documentNo": "110000124",
+                    "currencyAmountTaxInclusive": 3729.9}]}},
+            ],
+        )
+        assert out["ok"], out["error"]
+        post = out["calls"][1]
+        assert post["method"] == "POST"
+        assert post["url"] == f"{_HE}/api/v1/invoices/issued/HeO3_Beta"
+        assert post["headers"]["authorization"] == "Bearer jwt-1"
+        assert post["headers"]["content-type"] == "application/json"
+        body = post["json"]
+        from datetime import date, timedelta
+
+        issued = body.pop("issueDate")
+        assert body.pop("transactionDate") == issued
+        assert date.fromisoformat(body.pop("dueDate")) - date.fromisoformat(
+            issued) == timedelta(days=30)
+        assert body == {
+            "documentType": "110",
+            "customer": {"customerId": 17},
+            "items": [
+                {"description": "Consulting", "descriptionType": "freeItem", "quantity": 2,
+                 "currencyAmount": 3000, "vatRate": 21},
+                {"description": "Travel", "descriptionType": "freeItem", "quantity": 1,
+                 "currencyAmount": 99.9},
+            ],
+        }
+        get = out["calls"][2]
+        assert get["method"] == "GET"
+        assert get["url"] == f"{_HE}/api/v1/invoices/issued/HeO3_Beta/9002"
+        assert out["result"] == {"id": 9002, "number": "110000124", "total": 3729.9}
+
+    def test_create_invoice_needs_a_series(self):
+        out = call("helios", "create_invoice", ["17", [{"description": "x", "unit_price": 1}]],
+                   env=HELIOS_ENV)
+        assert not out["ok"] and "TOOL_HELIOS_INVOICE_SERIES" in out["error"]
+        assert out["calls"] == []
+
+    def test_create_invoice_validation_errors_are_reported(self):
+        env = {**HELIOS_ENV, "TOOL_HELIOS_INVOICE_SERIES": "110"}
+        out = call(
+            "helios", "create_invoice", ["17", [{"description": "x", "unit_price": 1}]], env=env,
+            responses=[_HE_TOKEN, {"status": 400, "body": {
+                "title": "One or more validation errors occurred.", "status": 400,
+                "errors": {"documentType": ["Neznámá řada dokladu"]}}}],
+        )
+        assert out["calls"][1]["json"]["documentType"] == "110"
+        assert not out["ok"]
+        assert out["error"] == (
+            "Helios API 400: One or more validation errors occurred.; "
+            "documentType: Neznámá řada dokladu"
+        )
+
+    def test_get_orders_reads_browse_959(self):
+        out = call(
+            "helios", "get_orders", ["NOV", 3], env=HELIOS_ENV,
+            responses=[
+                _HE_TOKEN,
+                _rows({"TabDosleObjH02.ID": 5, "TabDosleObjH02.Rada": "OBJ",
+                       "TabDosleObjH02.Cislo": "OBJ-26-0005", "TabDosleObjH02.CisloOrg": 201,
+                       "TabDosleObjH02.SumaKcPoZao": 500, "TabDosleObjH02.Mena": "",
+                       "TabDosleObjH02.Stav": "NOV", "TabDosleObjH02.Splneno": False,
+                       "TabDosleObjH02.DatumPripadu": "2026-11-20T00:00:00"}),
+                _rows({"TabCisOrg.CisloOrg": 201, "TabCisOrg.Nazev": "Acme s.r.o."}),
+            ],
+        )
+        assert out["ok"], out["error"]
+        q = _browse(out["calls"][1], 959)
+        assert q["filter"] == "TabDosleObjH02.Stav = N'NOV'"
+        assert q["top"] == "3"
+        assert out["result"] == [{
+            "id": 5, "number": "OBJ-26-0005", "series": "OBJ", "contact": "Acme s.r.o.",
+            "total": 500, "currency": None, "status": "NOV", "fulfilled": False,
+            "created_on": "2026-11-20T00:00:00",
+        }]
+
+    def test_get_stock_by_product_code(self):
+        card = {"TabKmenZbozi.ID": 77, "TabKmenZbozi.SkupZbo": "100",
+                "TabKmenZbozi.RegCis": "KAB-1", "TabKmenZbozi.Nazev1": "Kabel",
+                "TabKmenZbozi.MJEvidence": "ks"}
+        out = call(
+            "helios", "get_stock", ["KAB-1", "001"], env=HELIOS_ENV,
+            responses=[
+                _HE_TOKEN,
+                _rows(card),
+                _rows({"TabStavSkladu.ID": 1, "TabStavSkladu.IDKmenZbozi": 77,
+                       "TabStavSkladu.IDSklad": "001", "TabStavSkladu.Mnozstvi": 12.0,
+                       "TabStavSkladu.MnozstviDispo": 10.0}),
+            ],
+        )
+        assert out["ok"], out["error"]
+        cards = _browse(out["calls"][1], 2)
+        assert cards["filter"] == "TabKmenZbozi.RegCis = N'KAB-1'"
+        stock = _browse(out["calls"][2], 8)
+        assert stock["filter"] == (
+            "TabStavSkladu.IDKmenZbozi IN (77) AND TabStavSkladu.IDSklad = N'001'"
+        )
+        assert stock["top"] == "100"
+        assert out["result"] == [{
+            "product_code": "KAB-1", "product_group": "100", "product_name": "Kabel",
+            "warehouse": "001", "quantity": 12.0, "available": 10.0, "unit": "ks",
+        }]
+
+    def test_get_stock_unknown_code_is_empty_without_a_stock_query(self):
+        out = call("helios", "get_stock", ["NOPE"], env=HELIOS_ENV,
+                   responses=[_HE_TOKEN, _rows()])
+        assert out["ok"] and out["result"] == []
+        assert len(out["calls"]) == 2
+
+    def test_get_stock_without_code_joins_cards_afterwards(self):
+        out = call(
+            "helios", "get_stock", [], env=HELIOS_ENV,
+            responses=[
+                _HE_TOKEN,
+                _rows({"TabStavSkladu.ID": 1, "TabStavSkladu.IDKmenZbozi": 77,
+                       "TabStavSkladu.IDSklad": "001", "TabStavSkladu.Mnozstvi": 1,
+                       "TabStavSkladu.MnozstviDispo": 1}),
+                _rows({"TabKmenZbozi.ID": 77, "TabKmenZbozi.RegCis": "KAB-1",
+                       "TabKmenZbozi.Nazev1": "Kabel", "TabKmenZbozi.MJEvidence": "ks"}),
+            ],
+        )
+        assert out["ok"], out["error"]
+        assert "filter" not in _browse(out["calls"][1], 8)
+        assert _browse(out["calls"][2], 2)["filter"] == "TabKmenZbozi.ID IN (77)"
+        assert out["result"][0]["product_name"] == "Kabel"
+
+    def test_static_api_key_is_refused_with_an_explanation(self):
+        out = call("helios", "get_contacts", [],
+                   env={"TOOL_HELIOS_BASE_URL": _HE, "TOOL_HELIOS_API_KEY": "k"})
+        assert not out["ok"]
+        assert "no static API keys" in out["error"] and "POST /api/token" in out["error"]
+        assert out["calls"] == []
+
+    def test_missing_database_fails_before_network(self):
+        env = {k: v for k, v in HELIOS_ENV.items() if k != "TOOL_HELIOS_DATABASE"}
+        out = call("helios", "get_contacts", [], env=env)
+        assert not out["ok"] and "missing TOOL_HELIOS_DATABASE" in out["error"]
+        assert out["calls"] == []
+
+    def test_registry_and_redaction(self):
+        from sandcastle.api.routes import _SENSITIVE_KEYS
+        from sandcastle.engine.tools.registry import TOOL_REGISTRY
+
+        tool = TOOL_REGISTRY["helios"]
+        assert tool.credential_env_vars == [
+            "TOOL_HELIOS_BASE_URL", "TOOL_HELIOS_USERNAME", "TOOL_HELIOS_PASSWORD",
+            "TOOL_HELIOS_DATABASE",
+        ]
+        assert "TOOL_HELIOS_API_KEY" not in tool.credential_env_vars
+        assert not tool.retired
+        assert "tool_helios_password" in _SENSITIVE_KEYS

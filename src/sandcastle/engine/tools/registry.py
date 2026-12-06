@@ -2554,18 +2554,22 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
     "helios": ToolDefinition(
         name="helios",
         description=(
-            "Helios iNuvio (Asseco) - invoices, orders, contacts,"
-            " and stock queries via REST API"
+            "Helios iNuvio (Asseco) - organisations, issued invoices, received orders"
+            " and stock via the Inuvio Server REST API (login token; needs the System"
+            " API licence, and the Issued Invoices API licence to create invoices)"
         ),
         category="erp",
         functions=[
             ToolFunction(
                 name="get_contacts",
-                description="Search contacts (business partners)",
+                description="Search organisations (business partners)",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Search by name or ICO"},
+                        "query": {
+                            "type": "string",
+                            "description": "Name contains, or exact ICO",
+                        },
                         "limit": {"type": "integer", "description": "Max results", "default": 20},
                     },
                 },
@@ -2578,7 +2582,7 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
                     "properties": {
                         "contact_id": {
                             "type": "string",
-                            "description": "Filter by contact ID",
+                            "description": "Filter by organisation record ID (id from get_contacts)",
                         },
                         "status": {
                             "type": "string",
@@ -2590,19 +2594,32 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
             ToolFunction(
                 name="create_invoice",
-                description="Create a new issued invoice",
+                description="Create a new issued invoice with free-text items",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "contact_id": {"type": "string", "description": "Contact (partner) ID"},
+                        "contact_id": {
+                            "type": "string",
+                            "description": "Organisation record ID (customer)",
+                        },
                         "items": {
                             "type": "array",
-                            "description": "Invoice line items [{desc, qty, unit_price}]",
+                            "description": (
+                                "Invoice items [{description, quantity, unit_price (net of"
+                                " VAT), vat_rate?}]"
+                            ),
                         },
                         "due_days": {
                             "type": "integer",
                             "description": "Payment due in days",
                             "default": 14,
+                        },
+                        "document_type": {
+                            "type": "string",
+                            "description": (
+                                "Document series (documentType); defaults to"
+                                " TOOL_HELIOS_INVOICE_SERIES"
+                            ),
                         },
                     },
                     "required": ["contact_id", "items"],
@@ -2610,11 +2627,14 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
             ToolFunction(
                 name="get_orders",
-                description="List sales orders",
+                description="List received (sales) orders",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "status": {"type": "string", "description": "Filter by order status"},
+                        "status": {
+                            "type": "string",
+                            "description": "Filter by order status code (Stav)",
+                        },
                         "limit": {"type": "integer", "description": "Max results", "default": 20},
                     },
                 },
@@ -2627,19 +2647,26 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
                     "properties": {
                         "product_code": {
                             "type": "string",
-                            "description": "Filter by product code/SKU",
+                            "description": "Filter by registration number (RegCis)",
                         },
                         "warehouse_id": {
                             "type": "string",
-                            "description": "Filter by warehouse ID",
+                            "description": "Filter by warehouse number",
                         },
+                        "limit": {"type": "integer", "description": "Max results", "default": 100},
                     },
                 },
             ),
         ],
         credential_env_vars=[
             "TOOL_HELIOS_BASE_URL",
-            "TOOL_HELIOS_API_KEY",
+            "TOOL_HELIOS_USERNAME",
+            "TOOL_HELIOS_PASSWORD",
+            "TOOL_HELIOS_DATABASE",
+        ],
+        optional_credential_env_vars=[
+            "TOOL_HELIOS_WINDOWS_AUTH",
+            "TOOL_HELIOS_INVOICE_SERIES",
         ],
         connector_file="helios.mjs",
         icon="helios",
