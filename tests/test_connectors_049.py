@@ -924,3 +924,48 @@ class TestLangfuse:
         )
         assert not out["ok"]
         assert "not found" in out["error"]
+
+
+# ---------------------------------------------------------------------------
+# shopify - 2024-01 retired; pin the current stable version
+# ---------------------------------------------------------------------------
+
+SHOPIFY_ENV = {"TOOL_SHOPIFY_STORE": "acme", "TOOL_SHOPIFY_ACCESS_TOKEN": "shpat_x"}
+
+
+class TestShopify:
+    def test_get_products_uses_current_stable_version(self):
+        out = call(
+            "shopify",
+            "get_products",
+            [{"limit": 5}],
+            env=SHOPIFY_ENV,
+            responses=[{"status": 200, "body": {"products": []}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://acme.myshopify.com/admin/api/2026-10/products.json?limit=5"
+        assert c["headers"]["x-shopify-access-token"] == "shpat_x"
+
+    def test_no_call_uses_the_retired_version(self):
+        out = call(
+            "shopify",
+            "update_inventory",
+            ["123", "7"],
+            env=SHOPIFY_ENV,
+            responses=[
+                {"status": 200, "body": {"locations": [{"id": 9}]}},
+                {"status": 200, "body": {"inventory_level": {"available": 7}}},
+            ],
+        )
+        assert out["ok"], out["error"]
+        urls = [c["url"] for c in out["calls"]]
+        assert urls == [
+            "https://acme.myshopify.com/admin/api/2026-10/locations.json",
+            "https://acme.myshopify.com/admin/api/2026-10/inventory_levels/set.json",
+        ]
+        assert out["calls"][1]["json"] == {
+            "location_id": 9,
+            "inventory_item_id": "123",
+            "available": 7,
+        }

@@ -5,7 +5,15 @@
 
 const STORE = process.env.TOOL_SHOPIFY_STORE;
 const TOKEN = process.env.TOOL_SHOPIFY_ACCESS_TOKEN;
-const API_VERSION = "2024-01";
+// Latest stable Admin API version (released 2026-10-01, supported until
+// 2027-10-16). Retired versions do not 404: Shopify silently "falls forward"
+// to the oldest supported version, so a stale pin breaks without an error.
+// https://shopify.dev/docs/api/usage/versioning
+// REST Admin is legacy since 2024-10-01 but still served for custom apps;
+// moving these functions to GraphQL changes their return shapes (REST
+// snake_case objects), so it is recorded as a follow-up in
+// docs/design/049-connectors.md rather than done here.
+export const API_VERSION = "2026-10";
 const base = () => `https://${STORE}.myshopify.com/admin/api/${API_VERSION}`;
 
 async function api(path, options = {}) {
