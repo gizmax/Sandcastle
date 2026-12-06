@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -47,7 +48,13 @@ def _unique_db_url() -> str:
 async def _setup_test_db():
     """Create an isolated in-memory test database and return (engine, session_factory)."""
     url = _unique_db_url()
-    eng = create_async_engine(url, echo=False)
+    # One shared connection without reset-on-return: the pool db.py builds
+    # for in-memory SQLite. SQLAlchemy 2.1 started resetting (rolling back)
+    # a StaticPool connection whenever a session returns it, which on a
+    # connection shared by concurrent sessions discards the others' work.
+    eng = create_async_engine(
+        url, echo=False, poolclass=StaticPool, pool_reset_on_return=None,
+    )
     from sandcastle.models.db import Base
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -142,6 +149,42 @@ class TestDatabaseConcurrentAccess:
                     select(func.count()).select_from(Run)
                 )
                 assert count == 50
+        finally:
+            await eng.dispose()
+
+    @pytest.mark.asyncio
+    async def test_in_memory_engine_keeps_concurrent_commits(self):
+        """db.py's in-memory SQLite engine must not lose concurrent writes.
+
+        All sessions share its single connection; a pool reset on return
+        (SQLAlchemy 2.1's StaticPool default) rolled back the other
+        sessions' pending inserts, so only a few of these survived.
+        """
+        from sqlalchemy import func, select
+
+        from sandcastle.models.db import Base, Run, RunStatus, _build_engine_kwargs
+
+        url = "sqlite+aiosqlite://"
+        eng = create_async_engine(url, **_build_engine_kwargs(url))
+        try:
+            async with eng.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            sf = async_sessionmaker(eng, expire_on_commit=False)
+
+            async def create_run():
+                async with sf() as session:
+                    session.add(Run(
+                        id=uuid.uuid4(),
+                        workflow_name="mem-stress",
+                        status=RunStatus.QUEUED,
+                        input_data={},
+                    ))
+                    await session.commit()
+
+            await asyncio.gather(*[create_run() for _ in range(30)])
+            async with sf() as session:
+                count = await session.scalar(select(func.count()).select_from(Run))
+            assert count == 30
         finally:
             await eng.dispose()
 
