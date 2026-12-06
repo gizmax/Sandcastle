@@ -136,7 +136,7 @@ export default function SettingsPage() {
       if (!settings || !original) return;
       const o = original;
 
-      let changed: Partial<EditableFields> = {};
+      let changed: Partial<EditableFields>;
       switch (section) {
         case "budget":
           changed = diffFields(

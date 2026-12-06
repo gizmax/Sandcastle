@@ -62,7 +62,7 @@ function FirstRunGuard() {
   const location = useLocation();
   const navigate = useNavigate();
   useEffect(() => {
-    let done = true;
+    let done: boolean;
     try {
       done = localStorage.getItem("sandcastle-onboarding-done") === "true";
     } catch {
