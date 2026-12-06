@@ -3582,7 +3582,11 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
             ToolFunction(
                 name="list_objects",
-                description="List objects in a GCS bucket with optional prefix filter",
+                description=(
+                    "List objects in a GCS bucket with optional prefix filter. Follows"
+                    " pages up to max_results; pass the returned nextPageToken as"
+                    " page_token to continue"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
@@ -3593,8 +3597,12 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
                         },
                         "max_results": {
                             "type": "integer",
-                            "description": "Max objects to return",
+                            "description": "Max objects to return in total (capped at 10000)",
                             "default": 100,
+                        },
+                        "page_token": {
+                            "type": "string",
+                            "description": "nextPageToken from a previous call, to resume",
                         },
                     },
                     "required": ["bucket"],
