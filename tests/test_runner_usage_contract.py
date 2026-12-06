@@ -229,3 +229,110 @@ async def test_claude_runner_final_output_tokens_reach_sandshore_result():
     assert result.output_tokens == 7
     assert result.total_cost_usd == pytest.approx((11 * 3 + 7 * 15) / 1_000_000)
     assert result.text == "stub reply"
+
+
+class _ResponsesStub(BaseHTTPRequestHandler):
+    """Responses API: a reasoning + function_call turn, then the final message."""
+
+    bodies: list[dict] = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("content-length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        type(self).bodies.append({"path": self.path, **body})
+        if len(type(self).bodies) == 1:
+            output = [
+                {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "enc-1"},
+                {
+                    "type": "function_call",
+                    "id": "fc_1",
+                    "call_id": "call_1",
+                    "name": "read_file",
+                    "arguments": '{"path": "/etc/hostname"}',
+                    "status": "completed",
+                },
+            ]
+        else:
+            output = [
+                {"type": "reasoning", "id": "rs_2", "summary": [], "encrypted_content": "enc-2"},
+                {
+                    "type": "message",
+                    "id": "msg_2",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "final answer", "annotations": []}],
+                },
+            ]
+        payload = json.dumps(
+            {
+                "id": f"resp_{len(type(self).bodies)}",
+                "object": "response",
+                "status": "completed",
+                "model": body.get("model"),
+                "output": output,
+                "usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+_OPENAI_OK = bool(NODE_MODULES) and (Path(NODE_MODULES) / "openai" / "package.json").exists()
+
+
+@pytest.mark.skipif(
+    not (_NODE and _OPENAI_OK),
+    reason="needs node and SANDCASTLE_RUNNER_NODE_MODULES with openai",
+)
+async def test_openai_runner_responses_path_result_reaches_sandshore_result():
+    _ResponsesStub.bodies = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ResponsesStub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    work = Path(tempfile.mkdtemp(prefix="sc-runner-py-"))
+    try:
+        shutil.copy(ENGINE / "runner-openai.mjs", work / "runner-openai.mjs")
+        (work / "node_modules").symlink_to(Path(NODE_MODULES).resolve())
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(work),
+            "SANDCASTLE_REQUEST": json.dumps({"prompt": "inspect", "max_turns": 5}),
+            "MODEL_API_KEY": "sk-test-not-a-real-key",
+            "MODEL_BASE_URL": f"http://127.0.0.1:{server.server_address[1]}/v1",
+            "MODEL_ID": "gpt-6.2-astra",
+            "MODEL_API_MODE": "responses",
+            "MODEL_INPUT_PRICE": "8",
+            "MODEL_OUTPUT_PRICE": "40",
+            "STEP_TEMPERATURE": "0.2",
+        }
+        proc = subprocess.run(
+            [_NODE, str(work / "runner-openai.mjs")],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=50,
+        )
+        lines = [ln for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
+        assert any('"type":"result"' in ln for ln in lines), proc.stderr[-800:]
+        result = await _runtime_replaying(lines).query({"prompt": "inspect"})
+    finally:
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(work, ignore_errors=True)
+
+    bodies = _ResponsesStub.bodies
+    assert [b["path"] for b in bodies] == ["/v1/responses", "/v1/responses"]
+    assert bodies[1]["input"][1]["encrypted_content"] == "enc-1"
+    assert bodies[1]["input"][3]["type"] == "function_call_output"
+    assert result.text == "final answer"
+    assert result.num_turns == 2
+    assert result.total_cost_usd == pytest.approx((200 * 8 + 40 * 40) / 1_000_000)
+    # The OpenAI runner reports cost only; token fields stay at their defaults,
+    # as they did before the Responses path existed.
+    assert (result.input_tokens, result.output_tokens) == (0, 0)

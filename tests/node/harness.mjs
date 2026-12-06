@@ -1,5 +1,6 @@
 /**
- * Shared harness for the Node-level runner tests (`node --test tests/node/`).
+ * Shared harness for the Node-level runner tests
+ * (`node --test tests/node/*.test.mjs`; Node 26 also accepts the directory).
  *
  * The runners import `openai` and `@anthropic-ai/claude-agent-sdk`, which the
  * repo does not install (the runner images do). Point

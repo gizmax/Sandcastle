@@ -80,6 +80,32 @@ test("429 with an HTTP-date retry-after is honoured", { skip }, async () => {
   assert.ok(gap >= 1500, `waited ${gap} ms for ${when}`);
 });
 
+test("Responses path: 429 with retry-after is honoured the same way", { skip }, async () => {
+  const stub = await startStub((req, body, res, n) => {
+    if (n === 1) {
+      sendJson(res, 429, { error: { message: "Rate limit reached" } }, { "x-should-retry": "false", "retry-after": "2" });
+      return;
+    }
+    sendJson(res, 200, {
+      id: "resp_1",
+      object: "response",
+      status: "completed",
+      model: body.model,
+      output: [{ type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "after retry", annotations: [] }] }],
+      usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+    });
+  });
+  try {
+    const { events } = await runRunner("runner-openai.mjs", { ...env(stub.url), MODEL_API_MODE: "responses" });
+    assert.equal(events.at(-1).result, "after retry");
+    assert.deepEqual(stub.requests.map((r) => r.url), ["/v1/responses", "/v1/responses"]);
+    const gap = stub.requests[1].at - stub.requests[0].at;
+    assert.ok(gap >= 1900 && gap < 4000, `waited ${gap} ms`);
+  } finally {
+    await stub.close();
+  }
+});
+
 test("429 without a hint falls back to exponential backoff", { skip }, async () => {
   const gap = await gapAfter429({});
   assert.ok(gap >= 900 && gap < 2500, `waited ${gap} ms`);

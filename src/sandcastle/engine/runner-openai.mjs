@@ -4,6 +4,10 @@
  *
  * Works with any OpenAI-compatible API: OpenAI, MiniMax, OpenRouter, etc.
  * Uses MODEL_API_KEY and MODEL_BASE_URL env vars for provider routing.
+ *
+ * Two wire paths, one agent loop: OpenAI's own API (base URL host
+ * api.openai.com) is driven through the Responses API, every other endpoint
+ * through Chat Completions. MODEL_API_MODE=responses|chat forces either path.
  */
 import OpenAI from "openai";
 import { execSync } from "node:child_process";
@@ -60,6 +64,34 @@ const timeoutMs = timeoutSec * 1000;
 
 const client = new OpenAI({ apiKey, baseURL });
 
+// --- API selection ---
+//
+// OpenAI's current models take tool calls together with reasoning only through
+// the Responses API ("Starting with GPT-5.4, Chat Completions does not support
+// tool calling with `reasoning_effort` values other than `none`";
+// "GPT-6.2 Astra and GPT-6.2 Sol support Chat Completions, but tool calling
+// requires Responses"):
+//   https://developers.openai.com/api/docs/guides/migrate-to-responses
+//   https://developers.openai.com/api/docs/guides/latest-model
+// The OpenAI-compatible servers (Mistral, MiniMax, OpenRouter, Ollama, oMLX,
+// NIM, vLLM) generally implement only Chat Completions, so the Responses path
+// is used only for OpenAI's own host. MODEL_API_MODE overrides the choice in
+// either direction ("responses" or "chat"; anything else means auto).
+
+const OPENAI_API_HOST = "api.openai.com";
+
+function selectApiMode(url, override) {
+  const forced = String(override || "").trim().toLowerCase();
+  if (forced === "responses" || forced === "chat") return forced;
+  try {
+    return new URL(url).hostname.toLowerCase() === OPENAI_API_HOST ? "responses" : "chat";
+  } catch {
+    return "chat";
+  }
+}
+
+const apiMode = selectApiMode(baseURL, process.env.MODEL_API_MODE);
+
 // --- Sandbox boundary ---
 
 const SANDBOX_ROOT = "/home/user";
@@ -111,6 +143,19 @@ const tools = [
     },
   },
 ];
+
+// The same tools in the Responses API's flat function-tool shape. strict is
+// set to false explicitly: Responses otherwise normalizes schemas into strict
+// mode, while Chat Completions is non-strict by default, and both paths must
+// call tools the same way.
+// https://developers.openai.com/api/docs/guides/function-calling#strict-mode
+const responsesTools = tools.map(({ function: fn }) => ({
+  type: "function",
+  name: fn.name,
+  description: fn.description,
+  parameters: fn.parameters,
+  strict: false,
+}));
 
 // --- Max size for tool results stored in conversation history ---
 
@@ -194,6 +239,13 @@ function trackUsage(usage) {
   totalOutputTokens += usage.completion_tokens || 0;
 }
 
+// Responses API usage names the same counts input_tokens / output_tokens.
+function trackResponsesUsage(usage) {
+  if (!usage) return;
+  totalInputTokens += usage.input_tokens || 0;
+  totalOutputTokens += usage.output_tokens || 0;
+}
+
 
 // Final answer: the model sometimes ends on an empty message (e.g. after tool
 // flailing). Fall back to the last non-empty assistant text so the step never
@@ -273,11 +325,14 @@ function retryAfterMs(headers) {
   return Number.isFinite(date) ? date - Date.now() : undefined;
 }
 
-async function callApiWithRetry(client, params) {
+const createChatCompletion = (c, p) => c.chat.completions.create(p);
+const createResponse = (c, p) => c.responses.create(p);
+
+async function callApiWithRetry(client, params, create = createChatCompletion) {
   let lastError;
   for (let attempt = 0; attempt <= MAX_API_RETRIES; attempt++) {
     try {
-      return await client.chat.completions.create(params);
+      return await create(client, params);
     } catch (err) {
       lastError = err;
       const status = err.status || err.statusCode;
@@ -305,9 +360,167 @@ process.on("unhandledRejection", (err) => {
   process.exit(1);
 });
 
+// --- Responses API agentic loop (OpenAI's own API) ---
+//
+// Same loop as the Chat Completions one below: same tools, tool-result
+// handling, history cap, turn limit, timeout and emitted events. The history
+// is kept client-side (store: false), so nothing is retained server-side
+// between turns; every output item of each response, reasoning items with
+// their encrypted_content included, is replayed in order in the next input,
+// as the docs require for function calling with reasoning models:
+//   https://developers.openai.com/api/docs/guides/reasoning#keeping-reasoning-items-in-context
+//   https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses
+// No temperature is sent: GPT-6-family models reject it unless reasoning
+// effort is `none`, and the default effort is not:
+//   https://developers.openai.com/api/docs/guides/latest-model
+
+// Output items are replayed as returned, minus the output-only created_by
+// field (what the SDK's toResponseInputItems helper does for these item
+// types; that helper is not used so the runner keeps working with older
+// openai packages that lack it).
+function toInputItem(item) {
+  if (!item || typeof item !== "object" || !("created_by" in item)) return item;
+  const { created_by: _createdBy, ...rest } = item;
+  return rest;
+}
+
+function responseOutputText(output) {
+  const parts = [];
+  for (const item of output) {
+    if (item?.type !== "message" || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      if (part?.type === "output_text" && typeof part.text === "string") parts.push(part.text);
+    }
+  }
+  return parts.join("");
+}
+
+// Same cap as trimHistory, on input items. A cut may only fall where a
+// response's output begins, so a function_call is never separated from its
+// reasoning item or its function_call_output. The first user message is kept.
+function trimResponsesHistory(items, turnStarts) {
+  if (items.length <= MAX_HISTORY_MESSAGES) return;
+  const minCut = items.length - (MAX_HISTORY_MESSAGES - 1);
+  const cut = turnStarts.find((i) => i >= minCut);
+  if (cut === undefined || cut >= items.length - 1) return;
+  items.splice(1, cut - 1);
+  const kept = turnStarts.filter((i) => i >= cut).map((i) => i - (cut - 1));
+  turnStarts.length = 0;
+  turnStarts.push(...kept);
+}
+
+async function runResponses() {
+  const items = [{ role: "user", content: request.prompt }];
+  const turnStarts = [];
+  const assistantTexts = [];
+  const finalText = (text) => text || assistantTexts[assistantTexts.length - 1] || "";
+  let turn = 0;
+  const deadline = Date.now() + timeoutMs;
+
+  emit({ type: "system", message: `Starting OpenAI agent (model=${modelId}, api=responses)` });
+
+  while (turn < maxTurns) {
+    if (Date.now() > deadline) {
+      emit({ type: "error", error: "Timeout exceeded" });
+      break;
+    }
+
+    turn++;
+    trimResponsesHistory(items, turnStarts);
+
+    let response;
+    try {
+      response = await callApiWithRetry(
+        client,
+        {
+          model: modelId,
+          input: items,
+          tools: responsesTools,
+          tool_choice: "auto",
+          store: false,
+        },
+        createResponse,
+      );
+    } catch (err) {
+      emit({ type: "error", error: `API call failed: ${err?.message || String(err)}` });
+      break;
+    }
+
+    trackResponsesUsage(response.usage);
+
+    if (response.error) {
+      emit({ type: "error", error: `API call failed: ${response.error.message || JSON.stringify(response.error)}` });
+      break;
+    }
+    if (!Array.isArray(response.output)) {
+      emit({ type: "error", error: "API returned no output" });
+      break;
+    }
+
+    // Keep every output item (reasoning included) for the next request.
+    turnStarts.push(items.length);
+    items.push(...response.output.map(toInputItem));
+
+    const text = responseOutputText(response.output);
+    if (text) {
+      assistantTexts.push(text);
+      emit({ type: "assistant", content: [{ type: "text", text }] });
+    }
+
+    const calls = response.output.filter((item) => item?.type === "function_call");
+    if (calls.length === 0) {
+      emit({
+        type: "result",
+        result: finalText(text),
+        total_cost_usd: totalCost(),
+        num_turns: turn,
+      });
+      return;
+    }
+
+    for (const call of calls) {
+      let args;
+      try {
+        args = JSON.parse(call.arguments);
+      } catch {
+        const parseError = `Error: Could not parse tool arguments as JSON: ${call.arguments}`;
+        emit({ type: "tool_use", tool: call.name, args: {}, result: parseError.slice(0, 2000) });
+        items.push({ type: "function_call_output", call_id: call.call_id, output: parseError });
+        continue;
+      }
+
+      const result = executeTool(call.name, args);
+      const resultStr = typeof result === "string" ? result : String(result ?? "");
+
+      emit({
+        type: "tool_use",
+        tool: call.name,
+        args,
+        result: resultStr.slice(0, 2000),
+      });
+
+      items.push({
+        type: "function_call_output",
+        call_id: call.call_id,
+        output: resultStr.slice(0, MAX_TOOL_RESULT_SIZE),
+      });
+    }
+  }
+
+  // Max turns reached (or timeout / API error) - same result as the chat path.
+  emit({
+    type: "result",
+    result: finalText(""),
+    total_cost_usd: totalCost(),
+    num_turns: turn,
+  });
+}
+
 // --- Main agentic loop ---
 
 async function run() {
+  if (apiMode === "responses") return runResponses();
+
   const messages = [{ role: "user", content: request.prompt }];
   let turn = 0;
   const deadline = Date.now() + timeoutMs;
