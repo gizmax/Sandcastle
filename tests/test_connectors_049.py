@@ -1573,3 +1573,122 @@ class TestTavily:
         assert c["url"] == "https://api.tavily.com/extract"
         assert c["headers"]["authorization"] == "Bearer tvly-abc"
         assert "api_key" not in c["json"]
+
+
+# ---------------------------------------------------------------------------
+# aws-s3 - ListObjectsV2 parsing, SigV4 UriEncode (unverified in triage)
+# ---------------------------------------------------------------------------
+
+S3_ENV = {
+    "TOOL_AWS_ACCESS_KEY_ID": "AKIDEXAMPLE",
+    "TOOL_AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+    "TOOL_AWS_REGION": "eu-central-1",
+    "TOOL_AWS_S3_BUCKET": "bkt",
+}
+
+_LIST_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>bkt</Name><Prefix></Prefix><KeyCount>3</KeyCount><MaxKeys>1000</MaxKeys>
+  <IsTruncated>true</IsTruncated>
+  <Contents><Key>a.txt</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified>
+    <ETag>"e1"</ETag><Size>11</Size><StorageClass>STANDARD</StorageClass></Contents>
+  <Contents><Key>b &amp; c.txt</Key><LastModified>2026-02-02T00:00:00.000Z</LastModified>
+    <ETag>"e2"</ETag><Size>22</Size><StorageClass>STANDARD</StorageClass></Contents>
+  <Contents><Key>d.txt</Key><LastModified>2026-03-03T00:00:00.000Z</LastModified>
+    <ETag>"e3"</ETag><Size>33</Size><StorageClass>STANDARD</StorageClass></Contents>
+  <NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken>
+</ListBucketResult>"""
+
+
+def _sigv4_check(call_rec, secret, region):
+    """Recompute the SigV4 signature in Python from what was sent."""
+    import hashlib
+    import hmac
+    from urllib.parse import urlsplit
+
+    h = call_rec["headers"]
+    auth = h["authorization"]
+    assert auth.startswith("AWS4-HMAC-SHA256 ")
+    fields = dict(p.strip().split("=", 1) for p in auth[len("AWS4-HMAC-SHA256 ") :].split(","))
+    signed = fields["SignedHeaders"].split(";")
+    url = urlsplit(call_rec["url"])
+    canonical_headers = "".join(f"{k}:{h[k]}\n" for k in signed)
+    canonical = "\n".join(
+        [
+            call_rec["method"],
+            url.path,
+            url.query,
+            canonical_headers,
+            ";".join(signed),
+            h["x-amz-content-sha256"],
+        ]
+    )
+    date = h["x-amz-date"]
+    scope = f"{date[:8]}/{region}/s3/aws4_request"
+    sts = "\n".join(
+        ["AWS4-HMAC-SHA256", date, scope, hashlib.sha256(canonical.encode()).hexdigest()]
+    )
+
+    def _h(k, m):
+        return hmac.new(k, m.encode(), hashlib.sha256).digest()
+
+    k = _h(("AWS4" + secret).encode(), date[:8])
+    for part in (region, "s3", "aws4_request"):
+        k = _h(k, part)
+    expected = hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()
+    assert fields["Signature"] == expected
+    assert signed == sorted(signed)
+
+
+class TestAwsS3:
+    def test_list_objects_reads_every_object(self):
+        out = call(
+            "aws-s3",
+            "list_objects",
+            ["", "1000"],
+            env=S3_ENV,
+            responses=[{"status": 200, "body": _LIST_XML}],
+        )
+        assert out["ok"], out["error"]
+        assert out["result"]["objects"] == [
+            {"key": "a.txt", "size": 11, "lastModified": "2026-01-01T00:00:00.000Z"},
+            {"key": "b & c.txt", "size": 22, "lastModified": "2026-02-02T00:00:00.000Z"},
+            {"key": "d.txt", "size": 33, "lastModified": "2026-03-03T00:00:00.000Z"},
+        ]
+        assert out["result"]["count"] == 3
+        assert out["result"]["isTruncated"] is True
+        assert out["result"]["nextContinuationToken"].startswith("1ueGcxLPRx1Tr/")
+        c = out["calls"][0]
+        assert c["url"] == "https://bkt.s3.eu-central-1.amazonaws.com/?list-type=2&max-keys=1000"
+        _sigv4_check(c, S3_ENV["TOOL_AWS_SECRET_ACCESS_KEY"], "eu-central-1")
+
+    def test_continuation_token_is_sorted_first_and_encoded(self):
+        out = call(
+            "aws-s3",
+            "list_objects",
+            ["logs/", "10", "a/b+c="],
+            env=S3_ENV,
+            responses=[{"status": 200, "body": "<ListBucketResult></ListBucketResult>"}],
+        )
+        c = out["calls"][0]
+        assert c["url"] == (
+            "https://bkt.s3.eu-central-1.amazonaws.com/"
+            "?continuation-token=a%2Fb%2Bc%3D&list-type=2&max-keys=10&prefix=logs%2F"
+        )
+        _sigv4_check(c, S3_ENV["TOOL_AWS_SECRET_ACCESS_KEY"], "eu-central-1")
+
+    def test_key_with_reserved_characters_is_uri_encoded_and_signed(self):
+        out = call(
+            "aws-s3",
+            "put_object",
+            ["reports/Q1 (final)!*.txt", "hello", "text/plain"],
+            env=S3_ENV,
+            responses=[{"status": 200, "body": ""}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == (
+            "https://bkt.s3.eu-central-1.amazonaws.com/reports/Q1%20%28final%29%21%2A.txt"
+        )
+        assert c["method"] == "PUT"
+        _sigv4_check(c, S3_ENV["TOOL_AWS_SECRET_ACCESS_KEY"], "eu-central-1")
