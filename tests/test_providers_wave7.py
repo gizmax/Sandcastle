@@ -136,9 +136,18 @@ class TestModelRegistryIntegrity:
             assert model in error_msg
 
     def test_no_duplicate_api_model_ids_within_provider(self):
-        """Within the same provider, api_model_ids should be unique."""
+        """Within the same provider, api_model_ids should be unique.
+
+        Legacy keys whose model was retired are kept as aliases of a successor
+        that also has its own key; those are the only allowed duplicates.
+        """
+        legacy_aliases = {
+            "minimax/m2.5", "openai/codex", "openai/codex-mini", "google/gemini-2.5-pro",
+        }
         by_provider: dict[str, list[str]] = {}
         for key, info in PROVIDER_REGISTRY.items():
+            if key in legacy_aliases:
+                continue
             by_provider.setdefault(info.provider, []).append(info.api_model_id)
         for provider, ids in by_provider.items():
             assert len(ids) == len(set(ids)), (
@@ -742,8 +751,8 @@ class TestCostCalculation:
             in_tokens * info.input_price_per_m / 1_000_000
             + out_tokens * info.output_price_per_m / 1_000_000
         )
-        # Sonnet: 1000 * 3.0 / 1M + 500 * 15.0 / 1M = 0.003 + 0.0075 = 0.0105
-        assert math.isclose(expected, 0.0105, rel_tol=1e-9)
+        # Sonnet 5.5: 1000 * 2.0 / 1M + 500 * 10.0 / 1M = 0.002 + 0.005 = 0.007
+        assert math.isclose(expected, 0.007, rel_tol=1e-9)
 
     def test_zero_tokens_zero_cost(self):
         """Zero tokens should result in zero cost."""
@@ -1281,7 +1290,7 @@ class TestBuildEnvFallback:
             )
         assert use_claude is False
         assert runner_file == "runner-openai.mjs"
-        assert envs.get("MODEL_ID") == "codex-mini"
+        assert envs.get("MODEL_ID") == "gpt-6.1-terra"
 
     def test_pricing_env_vars_always_set(self):
         """MODEL_INPUT_PRICE and MODEL_OUTPUT_PRICE should always be set."""

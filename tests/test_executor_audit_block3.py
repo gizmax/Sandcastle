@@ -589,7 +589,9 @@ steps:
     ("model", "provider", "response_data"),
     [
         (
-            "haiku",
+            # Haiku 4.5 still takes temperature; the "haiku" alias now resolves
+            # to Haiku 5.5, which rejects it (covered in test_http_feed_parse).
+            "claude-haiku-4-5",
             "claude",
             {
                 "content": [{"text": "Anthropic response"}],

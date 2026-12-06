@@ -5263,8 +5263,15 @@ _managed_env_cache: dict[str, str] = {}     # cache_key -> environment_id
 # managed-agent steps. Unknown models fall back to Sonnet 4.6 rates and the
 # warning is suppressed after the first occurrence per process per model.
 _AGENT_MODEL_PRICING: dict[str, tuple[float, float]] = {
+    # https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-06)
+    "claude-fable-5-2": (8.0, 40.0),
+    "claude-fable-5-1": (10.0, 50.0),
+    "claude-fable-5": (10.0, 50.0),
+    "claude-opus-5-5": (4.0, 20.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-haiku-5-5": (0.10, 0.50),  # up to 100K-token prompts
     "claude-opus-5": (5.0, 25.0),
-    "claude-sonnet-5": (3.0, 15.0),
+    "claude-sonnet-5": (2.0, 10.0),
     "claude-opus-4-8": (5.0, 25.0),
     "claude-opus-4-7": (5.0, 25.0),
     "claude-opus-4-6": (5.0, 25.0),
@@ -6512,17 +6519,9 @@ async def _execute_report_step(
     _enforce_data_residency(model_info)
     api_key = get_api_key(model_info)
 
-    _CLAUDE_MODEL_ALIASES = {
-        "sonnet": "claude-sonnet-4-6",
-        "haiku": "claude-haiku-4-5",
-        "opus": "claude-opus-4-7",
-    }
-
     try:
         if model_info.provider == "claude":
-            api_model = _CLAUDE_MODEL_ALIASES.get(
-                model_info.api_model_id, model_info.api_model_id
-            )
+            api_model = claude_api_model_id(model_info.api_model_id)
             async with httpx.AsyncClient(timeout=step.timeout) as client:
                 resp = await client.post(
                     "https://api.anthropic.com/v1/messages",

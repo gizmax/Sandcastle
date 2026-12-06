@@ -122,8 +122,9 @@ def test_claude_response_text_skips_thinking_blocks():
 def test_claude_aliases_resolve_to_real_model_ids():
     from sandcastle.engine.providers import claude_api_model_id
 
-    assert claude_api_model_id("sonnet") == "claude-sonnet-5"
-    assert claude_api_model_id("haiku") == "claude-haiku-4-5"
+    assert claude_api_model_id("sonnet") == "claude-sonnet-5-5"
+    assert claude_api_model_id("haiku") == "claude-haiku-5-5"
+    assert claude_api_model_id("opus") == "claude-opus-5-5"
     assert claude_api_model_id("claude-opus-4-6") == "claude-opus-4-6"
 
 
@@ -220,6 +221,23 @@ def test_claude_sampling_reads_dated_and_prefixed_ids():
     for model in ("us.anthropic.claude-opus-4-7", "claude-opus-4-7-20260401",
                   "claude-opus-4-10", "gpt-5", ""):
         assert not _claude_accepts_sampling(model), model
+
+
+def test_current_claude_lineup_gets_no_sampling_parameters():
+    """The ids the registry and alias map now name (2026-12) all reject temperature."""
+    from sandcastle.engine.executor import _claude_accepts_sampling
+    from sandcastle.engine.providers import CLAUDE_MODEL_ALIASES, PROVIDER_REGISTRY
+
+    for model in ("claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5",
+                  "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+                  "anthropic.claude-opus-5-5", "global.anthropic.claude-fable-5-2",
+                  *CLAUDE_MODEL_ALIASES.values()):
+        assert not _claude_accepts_sampling(model), model
+    claude_ids = {
+        info.api_model_id for info in PROVIDER_REGISTRY.values() if info.provider == "claude"
+    }
+    # Haiku 4.5 is the one registry model that still takes sampling parameters.
+    assert {m for m in claude_ids if _claude_accepts_sampling(m)} == {"claude-haiku-4-5"}
 
 
 def test_integer_fields_reject_junk_with_the_field_name():

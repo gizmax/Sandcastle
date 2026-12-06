@@ -76,9 +76,11 @@ class TestOmlxProviderRegistry:
     def test_omlx_model_ids(self):
         expected = {
             "omlx/llama-4-scout": "mlx-community/Llama-4-Scout-17B-16E-Instruct-4bit",
-            "omlx/mistral-small": "mlx-community/Mistral-Small-24B-Instruct-2501-4bit",
+            "omlx/mistral-small": "mlx-community/Mistral-Small-3.2-24B-Instruct-2506-4bit",
             "omlx/gemma-3": "mlx-community/gemma-3-27b-it-qat-4bit",
-            "omlx/qwen-3": "mlx-community/Qwen3-30B-A3B-4bit",
+            "omlx/qwen-3": "mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit",
+            "omlx/gemma-4": "mlx-community/gemma-4-26b-a4b-it-4bit",
+            "omlx/qwen-3.8": "mlx-community/Qwen3.8-27B-4bit",
         }
         for model, expected_id in expected.items():
             info = PROVIDER_REGISTRY[model]
