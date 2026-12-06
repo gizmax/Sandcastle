@@ -253,7 +253,7 @@ class TestGetAdvisorConfig:
         cfg = _get_advisor_config()
         assert cfg["api_key_env"] == "ANTHROPIC_API_KEY"
         assert "anthropic" in cfg["api_url"]
-        assert cfg["model"] == "claude-sonnet-4-6"
+        assert cfg["model"] == "claude-sonnet-5-5"
 
     @patch.dict(os.environ, {"SANDCASTLE_ADVISOR_PROVIDER": "anthropic"}, clear=True)
     def test_explicit_anthropic(self):
@@ -266,14 +266,14 @@ class TestGetAdvisorConfig:
         cfg = _get_advisor_config()
         assert cfg["api_key_env"] == "OPENAI_API_KEY"
         assert "openai" in cfg["api_url"]
-        assert cfg["model"] == "gpt-5.2"
+        assert cfg["model"] == "gpt-6.2-sol"
 
     @patch.dict(os.environ, {"SANDCASTLE_ADVISOR_PROVIDER": "ollama"}, clear=True)
     def test_ollama_provider(self):
         cfg = _get_advisor_config()
         assert cfg["api_key_env"] == ""
         assert "localhost" in cfg["api_url"] or "11434" in cfg["api_url"]
-        assert cfg["model"] == "llama3.2"
+        assert cfg["model"] == "gemma4:e4b"
 
     @patch.dict(os.environ, {"SANDCASTLE_ADVISOR_PROVIDER": "unknown_provider"}, clear=True)
     def test_unknown_provider_fallback_to_anthropic(self):
@@ -327,12 +327,12 @@ class TestGetAdvisorConfigModelOverride:
     @patch.dict(os.environ, {"SANDCASTLE_ADVISOR_MODEL": ""}, clear=True)
     def test_empty_model_override_uses_default(self):
         cfg = _get_advisor_config()
-        assert cfg["model"] == "claude-sonnet-4-6"
+        assert cfg["model"] == "claude-sonnet-5-5"
 
     @patch.dict(os.environ, {}, clear=True)
     def test_no_model_override_uses_default(self):
         cfg = _get_advisor_config()
-        assert cfg["model"] == "claude-sonnet-4-6"
+        assert cfg["model"] == "claude-sonnet-5-5"
 
 
 # ===================================================================

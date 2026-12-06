@@ -95,11 +95,12 @@ class TestAdvisorModelTiers:
     def test_mistral_low_is_small(self):
         assert "small" in ADVISOR_MODEL_TIERS["mistral"]["low"]
 
-    def test_openai_high_is_gpt5(self):
-        assert "gpt-5.2" in ADVISOR_MODEL_TIERS["openai"]["high"]
+    def test_openai_high_is_gpt6_sol(self):
+        assert ADVISOR_MODEL_TIERS["openai"]["high"] == "gpt-6.2-sol"
 
-    def test_openai_low_is_mini(self):
-        assert "mini" in ADVISOR_MODEL_TIERS["openai"]["low"]
+    def test_openai_low_is_luna(self):
+        # gpt-4o-mini shuts down 2027-01-14; OpenAI names gpt-6-luna as its replacement.
+        assert ADVISOR_MODEL_TIERS["openai"]["low"] == "gpt-6-luna"
 
     def test_each_provider_has_all_tiers(self):
         required_tiers = {"high", "medium", "low"}
@@ -136,10 +137,9 @@ class TestResolveModelForTier:
         assert model is not None
         assert "small" in model
 
-    def test_openai_medium_is_mini(self):
+    def test_openai_medium_is_terra(self):
         model = _resolve_model_for_tier("openai", "medium")
-        assert model is not None
-        assert "mini" in model
+        assert model == "gpt-6.1-terra"
 
 
 # ---------------------------------------------------------------------------

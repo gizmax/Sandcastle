@@ -694,39 +694,42 @@ ADVISOR_QUALITY_TIERS: dict[str, str] = {
 # "high" = best available, "medium" = balanced, "low" = cheapest.
 ADVISOR_MODEL_TIERS: dict[str, dict[str, str]] = {
     "anthropic": {
-        "high": "claude-sonnet-4-6",
-        "medium": "claude-haiku-4-5",
-        "low": "claude-haiku-4-5",
+        "high": "claude-sonnet-5-5",
+        "medium": "claude-haiku-5-5",
+        "low": "claude-haiku-5-5",
     },
     "mistral": {
-        "high": "mistral-large-latest",
+        "high": "mistral-large-4-0",
         "medium": "mistral-small-latest",
         "low": "mistral-small-latest",
     },
     "openai": {
-        "high": "gpt-5.2",
-        "medium": "gpt-4o-mini",
-        "low": "gpt-4o-mini",
+        # gpt-4o-mini shuts down 2027-01-14 (replacement gpt-6-luna).
+        "high": "gpt-6.2-sol",
+        "medium": "gpt-6.1-terra",
+        "low": "gpt-6-luna",
     },
     "ollama": {
-        "high": "llama3.2",
-        "medium": "llama3.2",
-        "low": "llama3.2",
+        "high": "gemma4:e4b",
+        "medium": "gemma4:e4b",
+        "low": "gemma4:e4b",
     },
     "omlx": {
         "high": "mlx-community/Llama-4-Scout-17B-16E-Instruct-4bit",
-        "medium": "mlx-community/Mistral-Small-24B-Instruct-2501-4bit",
+        "medium": "mlx-community/Mistral-Small-3.2-24B-Instruct-2506-4bit",
         "low": "mlx-community/gemma-3-27b-it-qat-4bit",
     },
     "google": {
-        "high": "google/gemini-2.5-pro",
-        "medium": "google/gemini-2.5-pro",
-        "low": "google/gemini-2.5-pro",
+        # gemini-2.5-pro shut down 2026-12-01.
+        "high": "google/gemini-3.1-pro-preview",
+        "medium": "google/gemini-3.8-flash",
+        "low": "google/gemini-3.8-flash",
     },
     "minimax": {
-        "high": "MiniMax-M2.5",
-        "medium": "MiniMax-M2.5",
-        "low": "MiniMax-M2.5",
+        # MiniMax-M2.5 is no longer served.
+        "high": "MiniMax-M4",
+        "medium": "MiniMax-M3.1-Flash",
+        "low": "MiniMax-M3.1-Flash",
     },
     "nim": {
         # A local vLLM serves user-selected models; the user's workflow_default_model
@@ -782,7 +785,7 @@ def resolve_provider_api_url(cfg: dict) -> str:
 _PROVIDER_CONFIGS = {
     "anthropic": {
         "api_url": "https://api.anthropic.com/v1/messages",
-        "model": "claude-sonnet-4-6",
+        "model": "claude-sonnet-5-5",
         "api_key_env": "ANTHROPIC_API_KEY",
         "region": "us",
         "headers_fn": lambda key: {
@@ -793,7 +796,7 @@ _PROVIDER_CONFIGS = {
     },
     "openai": {
         "api_url": "https://api.openai.com/v1/chat/completions",
-        "model": "gpt-5.2",
+        "model": "gpt-6.2-sol",
         "api_key_env": "OPENAI_API_KEY",
         "region": "us",
         "headers_fn": lambda key: {
@@ -803,7 +806,7 @@ _PROVIDER_CONFIGS = {
     },
     "mistral": {
         "api_url": "https://api.mistral.ai/v1/chat/completions",
-        "model": "mistral-large-latest",
+        "model": "mistral-large-4-0",
         "api_key_env": "MISTRAL_API_KEY",
         "region": "eu",
         "headers_fn": lambda key: {
@@ -813,21 +816,21 @@ _PROVIDER_CONFIGS = {
     },
     "ollama": {
         "api_url": "{ollama_host}/v1/chat/completions",
-        "model": "llama3.2",
+        "model": "gemma4:e4b",
         "api_key_env": "",  # Ollama doesn't need a key
         "region": "local",
         "headers_fn": lambda _: {"Content-Type": "application/json"},
     },
     "google": {
         "api_url": "https://openrouter.ai/api/v1/chat/completions",
-        "model": "google/gemini-2.5-pro",
+        "model": "google/gemini-3.8-flash",
         "api_key_env": "OPENROUTER_API_KEY",
         "region": "us",
         "headers_fn": lambda key: {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     },
     "minimax": {
-        "api_url": "https://api.minimaxi.chat/v1/chat/completions",
-        "model": "MiniMax-M2.5",
+        "api_url": "https://api.minimax.io/v1/chat/completions",
+        "model": "MiniMax-M4",
         "api_key_env": "MINIMAX_API_KEY",
         "region": "us",
         "headers_fn": lambda key: {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
@@ -1024,7 +1027,7 @@ def _get_headers(api_key: str) -> dict:
 
 # Defaults (used when no env override)
 _API_URL = "https://api.anthropic.com/v1/messages"
-_MODEL = "claude-sonnet-4-6"
+_MODEL = "claude-sonnet-5-5"
 _MAX_TOKENS = 4096
 _TIMEOUT = 60
 

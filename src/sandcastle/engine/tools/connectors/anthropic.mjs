@@ -32,7 +32,7 @@ async function api(path, body) {
   } finally { clearTimeout(timer); }
 }
 
-export async function chat_completion(messages, model = "claude-sonnet-4-20250514", options = "{}") {
+export async function chat_completion(messages, model = "claude-sonnet-5-5", options = "{}") {
   const parsed = typeof messages === "string" ? JSON.parse(messages) : messages;
   const opts = typeof options === "string" ? JSON.parse(options) : options;
   const payload = {
@@ -59,7 +59,7 @@ export async function chat_completion(messages, model = "claude-sonnet-4-2025051
 export async function create_message(system = "", userMessage = "", options = "{}") {
   const opts = typeof options === "string" ? JSON.parse(options) : options;
   const payload = {
-    model: opts.model || "claude-sonnet-4-20250514",
+    model: opts.model || "claude-sonnet-5-5",
     max_tokens: opts.max_tokens || 4096,
     messages: [{ role: "user", content: userMessage }],
   };

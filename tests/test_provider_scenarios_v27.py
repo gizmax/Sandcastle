@@ -99,7 +99,7 @@ class TestProviderSwitching:
              patch("sandcastle.config.settings", _fake_settings()):
             cfg = _get_advisor_config()
         assert cfg["api_url"] == "https://api.mistral.ai/v1/chat/completions"
-        assert cfg["model"] == "mistral-large-latest"
+        assert cfg["model"] == "mistral-large-4-0"
         assert cfg["api_key_env"] == "MISTRAL_API_KEY"
 
     def test_switch_mistral_to_ollama_no_key_needed(self):
@@ -117,7 +117,7 @@ class TestProviderSwitching:
              patch("sandcastle.config.settings", _fake_settings()):
             cfg = _get_advisor_config()
         assert cfg["api_key_env"] == "ANTHROPIC_API_KEY"
-        assert cfg["model"] == "claude-sonnet-4-6"
+        assert cfg["model"] == "claude-sonnet-5-5"
 
     def test_switch_to_openai(self):
         """Switching to openai configures correct base URL and key env."""
@@ -139,7 +139,7 @@ class TestProviderSwitching:
         with patch.dict("os.environ", {"SANDCASTLE_ADVISOR_PROVIDER": "minimax"}), \
              patch("sandcastle.config.settings", _fake_settings()):
             cfg = _get_advisor_config()
-        assert "minimaxi.chat" in cfg["api_url"]
+        assert "api.minimax.io" in cfg["api_url"]
         assert cfg["api_key_env"] == "MINIMAX_API_KEY"
 
     def test_switch_while_eu_residency_blocks_us_providers(self):
@@ -478,19 +478,19 @@ class TestSLORouting:
         assert tier == "high"
 
     def test_high_tier_anthropic_resolves_to_sonnet(self):
-        """For anthropic, high tier should select claude-sonnet-4."""
+        """For anthropic, high tier should select the current Sonnet."""
         model = _resolve_model_for_tier("anthropic", "high")
-        assert model == "claude-sonnet-4-6"
+        assert model == "claude-sonnet-5-5"
 
     def test_low_tier_anthropic_resolves_to_haiku(self):
-        """For anthropic, low tier should select claude-haiku-4."""
+        """For anthropic, low tier should select the current Haiku."""
         model = _resolve_model_for_tier("anthropic", "low")
-        assert model == "claude-haiku-4-5"
+        assert model == "claude-haiku-5-5"
 
     def test_high_tier_mistral_resolves_to_large(self):
-        """For mistral, high tier should select mistral-large-latest."""
+        """For mistral, high tier should select Mistral Large 4."""
         model = _resolve_model_for_tier("mistral", "high")
-        assert model == "mistral-large-latest"
+        assert model == "mistral-large-4-0"
 
     def test_low_tier_mistral_resolves_to_small(self):
         """For mistral, low tier should select mistral-small-latest."""
