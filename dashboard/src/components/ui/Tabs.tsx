@@ -51,7 +51,7 @@ export function Tabs({
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent, index: number) => {
       const last = tabs.length - 1;
-      let next = -1;
+      let next: number;
       switch (e.key) {
         case "ArrowRight":
         case "ArrowDown":

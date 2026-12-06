@@ -505,6 +505,10 @@ class SandshoreRuntime:
             base_url = resolve_base_url(model_info)
             if base_url:
                 envs["MODEL_BASE_URL"] = base_url
+            # Only an explicit override is passed; without it the runner picks
+            # the wire API from the base URL host.
+            if _settings.openai_api_mode != "auto":
+                envs["MODEL_API_MODE"] = _settings.openai_api_mode
 
         # Inject tool credentials and bundle tool files
         tool_files: dict[str, str] = {}

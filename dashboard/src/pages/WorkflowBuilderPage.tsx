@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { api } from "@/api/client";
 import { WorkflowBuilder } from "@/components/workflows/WorkflowBuilder";
 import { RunWorkflowModal } from "@/components/workflows/RunWorkflowModal";
-import jsYaml from "js-yaml";
+import * as jsYaml from "js-yaml";
 import type { InputSchema } from "@/types/inputSchema";
 
 interface WorkflowData {

@@ -188,7 +188,7 @@ export function mergeLiveSteps(baseSteps: MissionStep[], state: MissionState): M
 /** Rough token estimate from an arbitrary step output (~4 chars per token). */
 export function estimateTokens(output: unknown): number {
   if (output == null) return 0;
-  let chars = 0;
+  let chars: number;
   if (typeof output === "string") {
     chars = output.length;
   } else {

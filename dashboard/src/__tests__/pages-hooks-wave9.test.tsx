@@ -118,7 +118,7 @@ vi.mock("@/components/workflows/DagGraph", () => ({
 
 // Mock js-yaml for TemplatesPage
 vi.mock("js-yaml", () => ({
-  default: { dump: vi.fn(() => "yaml-content") },
+  dump: vi.fn(() => "yaml-content"),
 }));
 
 // Mock templatePacks for TemplatesPage

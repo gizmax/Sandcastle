@@ -101,7 +101,7 @@ export interface AgentStepConfig {
   fallbackTemplate?: string;
 }
 
-export const AGENT_TEMPLATES = [
+const AGENT_TEMPLATES = [
   { id: "researcher", label: "Researcher", category: "Research", icon: "search" },
   { id: "seo_specialist", label: "SEO Specialist", category: "Research", icon: "bar-chart" },
   { id: "coder", label: "Coder", category: "Development", icon: "code" },

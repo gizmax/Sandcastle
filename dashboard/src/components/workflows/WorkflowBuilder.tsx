@@ -37,7 +37,7 @@ import { ErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { PaletteItem } from "@/components/workflows/PaletteItem";
 import { getNextStepSuggestions } from "@/components/workflows/nextStepSuggestions";
 import { getStepMeta } from "@/lib/builder/stepMetadata";
-import jsYaml from "js-yaml";
+import * as jsYaml from "js-yaml";
 
 /** localStorage key persisting the palette "Learn mode" toggle. */
 const LEARN_MODE_KEY = "sandcastle-builder-learn";
@@ -74,7 +74,7 @@ const DEFAULT_AGENT_CONFIG: AgentStepConfig = { template: "", runtime: "auto", m
 function yamlScalar(value: string): string {
   return jsYaml.dump(value, {
     forceQuotes: true,
-    quotingType: '"',
+    quoteStyle: "double",
     lineWidth: -1,
     noRefs: true,
   }).trimEnd();

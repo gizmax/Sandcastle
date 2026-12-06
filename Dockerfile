@@ -1,5 +1,9 @@
+# Node major for the dashboard build and for the runtime stage's `node`
+# (current active LTS). One ARG so the two never drift apart.
+ARG NODE_VERSION=26
+
 # -- Dashboard builder stage --
-FROM node:22-slim AS dashboard-builder
+FROM node:${NODE_VERSION}-slim AS dashboard-builder
 
 WORKDIR /dashboard
 
@@ -38,9 +42,21 @@ FROM python:3.14-slim
 
 # DejaVu gives the PDF renderer a Unicode font - without it non-latin-1
 # text (Czech, Polish, ...) degrades to '?' via the Helvetica fallback.
+# libatomic1 + libstdc++6 are the shared libraries the official Node binary
+# links against beyond glibc (copied in below).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core libatomic1 libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
+
+# Node runtime for `type: tool` connector steps, which the executor runs as
+# `node <connector>.mjs` on the API host (and npx for ACP agent steps).
+# Only the node binary and npm are taken from the official image - no
+# headers, no docs, no yarn - and the build fails here if node cannot start.
+COPY --from=dashboard-builder /usr/local/bin/node /usr/local/bin/node
+COPY --from=dashboard-builder /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && node --version && npm --version
 LABEL maintainer="Tomas Pflanzer @gizmax"
 
 # Create non-root user

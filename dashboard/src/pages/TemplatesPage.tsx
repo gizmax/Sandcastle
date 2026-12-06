@@ -21,7 +21,7 @@ import {
   Clock,
 } from "lucide-react";
 import { toast } from "sonner";
-import jsYaml from "js-yaml";
+import * as jsYaml from "js-yaml";
 import { api } from "@/api/client";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { LoadingSpinner } from "@/components/shared/LoadingSpinner";

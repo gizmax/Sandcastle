@@ -16,6 +16,7 @@ _VALID_STORAGE_BACKENDS = frozenset({"local", "s3"})
 _VALID_MEMORY_BACKENDS = frozenset({"local", "cloud", "filesystem"})
 _VALID_LOG_LEVELS = frozenset({"debug", "info", "warning", "error", "critical"})
 _VALID_UPDATE_CHANNELS = frozenset({"stable", "beta", "pin"})
+_VALID_OPENAI_API_MODES = frozenset({"auto", "responses", "chat"})
 
 _DEFAULT_DATA_DIR = str(Path.home() / ".sandcastle" / "data")
 _DEFAULT_WORKFLOWS_DIR = str(Path.home() / ".sandcastle" / "workflows")
@@ -45,6 +46,12 @@ class Settings(BaseSettings):
     # NGC-hosted NIMs do). Used by the nim/* provider in engine/providers.py.
     nim_base_url: str = "http://localhost:8000"
     nim_api_key: str = ""
+
+    # Wire API of the OpenAI runner (runner-openai.mjs). "auto" uses the
+    # Responses API for OpenAI's own host (api.openai.com) and Chat Completions
+    # for every OpenAI-compatible endpoint; "responses" / "chat" force one path
+    # for every non-Claude model. Passed to the runner as MODEL_API_MODE.
+    openai_api_mode: str = "auto"
 
     # Sampling temperature for LLM/standard steps. Workflow steps do structured,
     # deterministic work, so a LOW default is essential: some OpenAI-compatible
@@ -478,6 +485,20 @@ class Settings(BaseSettings):
                 ", ".join(sorted(_VALID_LOG_LEVELS)),
             )
             return "info"
+        return v
+
+    @field_validator("openai_api_mode", mode="after")
+    @classmethod
+    def _validate_openai_api_mode(cls, v: str) -> str:
+        """Validate openai_api_mode; unknown values fall back to 'auto'."""
+        v = v.strip().lower()
+        if v not in _VALID_OPENAI_API_MODES:
+            _logger.warning(
+                "Unknown OPENAI_API_MODE '%s', falling back to 'auto'. Valid options: %s",
+                v,
+                ", ".join(sorted(_VALID_OPENAI_API_MODES)),
+            )
+            return "auto"
         return v
 
     @field_validator("update_channel", mode="after")
