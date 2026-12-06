@@ -728,3 +728,199 @@ class TestElevenLabs:
         assert stt["form"]["model_id"] == "scribe_v3"
         assert stt["form"]["file"]["filename"] == "audio.mp3"
         assert out["result"] == {"text": "hi", "language": "en"}
+
+
+# ---------------------------------------------------------------------------
+# langfuse - Cloud removed POST /traces, /generations, /ingestion and
+# GET /traces/{id} on 2026-11-16; writes go to OTLP, reads to v2 observations
+# ---------------------------------------------------------------------------
+
+LANGFUSE_ENV = {
+    "TOOL_LANGFUSE_PUBLIC_KEY": "pk-lf-1",
+    "TOOL_LANGFUSE_SECRET_KEY": "sk-lf-1",
+    "TOOL_LANGFUSE_HOST": "https://cloud.langfuse.com",
+}
+_LF_AUTH = "Basic " + base64.b64encode(b"pk-lf-1:sk-lf-1").decode()
+
+
+def _span(call_rec):
+    rs = call_rec["json"]["resourceSpans"]
+    assert len(rs) == 1
+    spans = rs[0]["scopeSpans"][0]["spans"]
+    assert len(spans) == 1
+    return spans[0]
+
+
+def _attrs(span):
+    out = {}
+    for a in span["attributes"]:
+        v = a["value"]
+        out[a["key"]] = next(iter(v.values()))
+    return out
+
+
+class TestLangfuse:
+    def test_create_trace_exports_an_otlp_root_span(self):
+        out = call(
+            "langfuse",
+            "create_trace",
+            ["checkout", json.dumps({"env": "prod"})],
+            env=LANGFUSE_ENV,
+        )
+        assert out["ok"], out["error"]
+        assert len(out["calls"]) == 1
+        c = out["calls"][0]
+        assert c["url"] == "https://cloud.langfuse.com/api/public/otel/v1/traces"
+        assert c["method"] == "POST"
+        assert c["headers"]["authorization"] == _LF_AUTH
+        assert c["headers"]["content-type"] == "application/json"
+        assert c["headers"]["x-langfuse-ingestion-version"] == "4"
+        span = _span(c)
+        assert span["name"] == "checkout"
+        assert len(span["traceId"]) == 32 and int(span["traceId"], 16)
+        assert len(span["spanId"]) == 16
+        assert "parentSpanId" not in span
+        attrs = _attrs(span)
+        assert attrs["langfuse.trace.name"] == "checkout"
+        assert attrs["langfuse.trace.metadata.env"] == "prod"
+        assert out["result"] == {
+            "id": span["traceId"],
+            "name": "checkout",
+            "metadata": {"env": "prod"},
+        }
+
+    def test_removed_endpoints_are_not_called(self):
+        out = call("langfuse", "create_trace", ["t"], env=LANGFUSE_ENV)
+        for c in out["calls"]:
+            assert "/api/public/traces" not in c["url"]
+            assert "/api/public/ingestion" not in c["url"]
+
+    def test_create_generation_exports_a_generation_span(self):
+        trace_id = "0af7651916cd43dd8448eb211c80319c"
+        out = call(
+            "langfuse",
+            "create_generation",
+            [
+                trace_id,
+                "llm-call",
+                "claude-x",
+                json.dumps({"q": "hi"}),
+                json.dumps("hello"),
+                json.dumps({"promptTokens": 3, "completionTokens": 5, "totalTokens": 8}),
+            ],
+            env=LANGFUSE_ENV,
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://cloud.langfuse.com/api/public/otel/v1/traces"
+        span = _span(c)
+        assert span["traceId"] == trace_id
+        assert span["name"] == "llm-call"
+        attrs = _attrs(span)
+        assert attrs["langfuse.observation.type"] == "generation"
+        assert attrs["langfuse.observation.model.name"] == "claude-x"
+        assert json.loads(attrs["langfuse.observation.input"]) == {"q": "hi"}
+        assert json.loads(attrs["langfuse.observation.output"]) == "hello"
+        assert json.loads(attrs["langfuse.observation.usage_details"]) == {
+            "input": 3,
+            "output": 5,
+            "total": 8,
+        }
+        assert out["result"] == {"id": span["spanId"], "traceId": trace_id, "name": "llm-call"}
+
+    def test_create_generation_rejects_a_non_otel_trace_id_before_network(self):
+        out = call(
+            "langfuse",
+            "create_generation",
+            ["not-a-trace", "g", "m", "{}", "{}"],
+            env=LANGFUSE_ENV,
+        )
+        assert not out["ok"]
+        assert "32 hex" in out["error"]
+        assert out["calls"] == []
+
+    def test_partial_success_rejection_is_an_error(self):
+        out = call(
+            "langfuse",
+            "create_trace",
+            ["t"],
+            env=LANGFUSE_ENV,
+            responses=[
+                {
+                    "status": 200,
+                    "body": {"partialSuccess": {"rejectedSpans": 1, "errorMessage": "bad span"}},
+                }
+            ],
+        )
+        assert not out["ok"]
+        assert "bad span" in out["error"]
+
+    def test_create_score_is_unchanged_and_echoes_inputs(self):
+        out = call(
+            "langfuse",
+            "create_score",
+            ["abc", "quality", "0.9", "good"],
+            env=LANGFUSE_ENV,
+            responses=[{"status": 200, "body": {"id": "s1"}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://cloud.langfuse.com/api/public/scores"
+        assert c["json"] == {"traceId": "abc", "name": "quality", "value": 0.9, "comment": "good"}
+        assert out["result"] == {"id": "s1", "traceId": "abc", "name": "quality", "value": 0.9}
+
+    def test_get_trace_reads_v2_observations_and_v3_scores(self):
+        obs_root = {
+            "id": "r1",
+            "traceId": "t1",
+            "type": "SPAN",
+            "name": "checkout",
+            "traceName": "checkout",
+            "parentObservationId": None,
+            "startTime": "2026-12-01T10:00:00Z",
+            "metadata": {"env": "prod"},
+        }
+        obs_gen = {
+            "id": "g1",
+            "traceId": "t1",
+            "type": "GENERATION",
+            "parentObservationId": "r1",
+            "startTime": "2026-12-01T10:00:01Z",
+        }
+        out = call(
+            "langfuse",
+            "get_trace",
+            ["t1"],
+            env=LANGFUSE_ENV,
+            responses=[
+                {"status": 200, "body": {"data": [obs_gen], "meta": {"cursor": "c2"}}},
+                {"status": 200, "body": {"data": [obs_root], "meta": {}}},
+                {"status": 200, "body": {"data": [{"id": "s1", "value": 1}], "meta": {}}},
+            ],
+        )
+        assert out["ok"], out["error"]
+        urls = [c["url"] for c in out["calls"]]
+        assert urls[0].startswith("https://cloud.langfuse.com/api/public/v2/observations?")
+        assert "traceId=t1" in urls[0] and "limit=1000" in urls[0]
+        assert "fields=core%2Cbasic" in urls[0]
+        assert "cursor=c2" in urls[1]
+        assert urls[2] == "https://cloud.langfuse.com/api/public/v3/scores?traceId=t1&limit=100"
+        assert all("/api/public/traces/" not in u for u in urls)
+        r = out["result"]
+        assert r["id"] == "t1"
+        assert r["name"] == "checkout"
+        assert r["metadata"] == {"env": "prod"}
+        assert [o["id"] for o in r["observations"]] == ["r1", "g1"]
+        assert r["scores"] == [{"id": "s1", "value": 1}]
+        assert r["createdAt"] == "2026-12-01T10:00:00Z"
+
+    def test_get_trace_with_no_observations_is_not_found(self):
+        out = call(
+            "langfuse",
+            "get_trace",
+            ["t9"],
+            env=LANGFUSE_ENV,
+            responses=[{"status": 200, "body": {"data": [], "meta": {}}}],
+        )
+        assert not out["ok"]
+        assert "not found" in out["error"]
