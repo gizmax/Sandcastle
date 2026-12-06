@@ -186,7 +186,8 @@ function MissionDagInner({ steps, activeStepId, follow }: MissionDagProps) {
       void reactFlow.fitView({
         nodes: [{ id: activeStepId }],
         duration: 600,
-        padding: 2.5,
+        // v13 reads a bare number as pixels; 35.7% per side is what v12 made of 2.5
+        padding: "35.7%",
         maxZoom: 1.1,
       });
     });
@@ -196,7 +197,8 @@ function MissionDagInner({ steps, activeStepId, follow }: MissionDagProps) {
   // Re-frame the whole graph when follow is switched off
   useEffect(() => {
     if (follow) return;
-    void reactFlow.fitView({ duration: 600, padding: 0.2 });
+    // 8.3% per side = v12's unitless 0.2 (v13 reads bare numbers as pixels)
+    void reactFlow.fitView({ duration: 600, padding: "8.3%" });
   }, [follow, reactFlow]);
 
   return (
