@@ -252,6 +252,26 @@ function trimHistory(messages) {
 
 const MAX_API_RETRIES = 2;
 const RETRY_BACKOFF_MS = 1000;
+const MAX_RETRY_AFTER_MS = 60_000;
+
+// Server retry hint in ms, or undefined. Since openai v5 APIError.headers is a
+// Web Headers instance (read with .get(); indexing it returns undefined), see
+// https://github.com/openai/openai-node/blob/master/MIGRATION.md . Mirrors the
+// SDK's own reading: retry-after-ms first, then retry-after as seconds or an
+// HTTP date.
+function retryAfterMs(headers) {
+  if (!headers) return undefined;
+  const get = (name) =>
+    typeof headers.get === "function" ? headers.get(name) : headers[name];
+  const ms = parseFloat(get("retry-after-ms"));
+  if (Number.isFinite(ms)) return ms;
+  const retryAfter = get("retry-after");
+  if (!retryAfter) return undefined;
+  const seconds = parseFloat(retryAfter);
+  if (Number.isFinite(seconds)) return seconds * 1000;
+  const date = Date.parse(retryAfter);
+  return Number.isFinite(date) ? date - Date.now() : undefined;
+}
 
 async function callApiWithRetry(client, params) {
   let lastError;
@@ -263,9 +283,10 @@ async function callApiWithRetry(client, params) {
       const status = err.status || err.statusCode;
       // Retry on rate limit (429) and server errors (500+)
       if ((status === 429 || (status >= 500 && status < 600)) && attempt < MAX_API_RETRIES) {
-        const retryAfter = err.headers?.["retry-after"];
-        const waitMs = retryAfter
-          ? Math.min(parseInt(retryAfter, 10) * 1000 || RETRY_BACKOFF_MS, 60_000)
+        // Honour the server's hint (bounded); without one, back off exponentially.
+        const hintMs = retryAfterMs(err.headers);
+        const waitMs = hintMs !== undefined && hintMs >= 0
+          ? Math.min(hintMs, MAX_RETRY_AFTER_MS)
           : RETRY_BACKOFF_MS * Math.pow(2, attempt);
         await new Promise((r) => setTimeout(r, waitMs));
         continue;
