@@ -1020,3 +1020,51 @@ class TestWhatsApp:
         )
         assert out["calls"][0]["url"] == "https://graph.facebook.com/v26.0/777"
         assert all("v18.0" not in c["url"] for c in out["calls"])
+
+
+# ---------------------------------------------------------------------------
+# pinecone - X-Pinecone-API-Version 2024-07 is past its support window
+# ---------------------------------------------------------------------------
+
+PINECONE_ENV = {
+    "TOOL_PINECONE_API_KEY": "pc-key",
+    "TOOL_PINECONE_INDEX_HOST": "https://idx-abc.svc.pinecone.io/",
+}
+
+
+class TestPinecone:
+    def test_query_sends_current_api_version_and_documented_body(self):
+        out = call(
+            "pinecone",
+            "query",
+            [[0.1, 0.2], 3, {"genre": {"$eq": "x"}}],
+            env=PINECONE_ENV,
+            responses=[{"status": 200, "body": {"matches": [{"id": "a", "score": 0.9}]}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://idx-abc.svc.pinecone.io/query"
+        assert c["headers"]["api-key"] == "pc-key"
+        assert c["headers"]["x-pinecone-api-version"] == "2026-07"
+        assert c["json"] == {
+            "vector": [0.1, 0.2],
+            "topK": 3,
+            "includeMetadata": True,
+            "filter": {"genre": {"$eq": "x"}},
+        }
+        assert out["result"] == {"matches": [{"id": "a", "score": 0.9}]}
+
+    @pytest.mark.parametrize(
+        "fn,args,path",
+        [
+            ("upsert", [[{"id": "a", "values": [0.1]}]], "/vectors/upsert"),
+            ("delete_vectors", [["a"]], "/vectors/delete"),
+            ("describe_index", [], "/describe_index_stats"),
+        ],
+    )
+    def test_every_call_carries_the_version(self, fn, args, path):
+        out = call("pinecone", fn, args, env=PINECONE_ENV)
+        c = out["calls"][0]
+        assert c["url"] == f"https://idx-abc.svc.pinecone.io{path}"
+        assert c["method"] == "POST"
+        assert c["headers"]["x-pinecone-api-version"] == "2026-07"
