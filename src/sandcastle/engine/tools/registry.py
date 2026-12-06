@@ -731,6 +731,11 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
         ],
         credential_env_vars=["TOOL_SAP_BASE_URL", "TOOL_SAP_API_KEY"],
+        # TOOL_SAP_API_KEY is the API Hub sandbox convention; real tenants use
+        # a communication user over HTTP Basic.
+        alternative_credential_env_vars=[
+            ["TOOL_SAP_BASE_URL", "TOOL_SAP_USERNAME", "TOOL_SAP_PASSWORD"],
+        ],
         connector_file="sap.mjs",
         icon="sap",
     ),

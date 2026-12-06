@@ -1954,3 +1954,92 @@ class TestQdrant:
             "filter": {"must": [{"key": "lang", "match": {"value": "cs"}}]},
         }
         assert out["result"]["results"] == [{"id": 7, "score": 0.8, "payload": {"t": "x"}}]
+
+
+# ---------------------------------------------------------------------------
+# sap - APIKey is the API Hub sandbox convention; tenants use Basic + CSRF
+# ---------------------------------------------------------------------------
+
+SAP_TENANT_ENV = {
+    "TOOL_SAP_BASE_URL": "https://my1-api.s4hana.cloud.sap/",
+    "TOOL_SAP_USERNAME": "COMM_USER",
+    "TOOL_SAP_PASSWORD": "pw",
+}
+_SAP_BASIC = "Basic " + base64.b64encode(b"COMM_USER:pw").decode()
+
+
+class TestSap:
+    def test_tenant_read_uses_basic_auth_and_escaped_filter(self):
+        out = call(
+            "sap",
+            "get_business_partners",
+            ["O'Brien & Co", 5],
+            env=SAP_TENANT_ENV,
+            responses=[{"status": 200, "body": {"d": {"results": []}}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == (
+            "https://my1-api.s4hana.cloud.sap/sap/opu/odata/sap/API_BUSINESS_PARTNER/"
+            "A_BusinessPartner?$top=5&$format=json&$filter="
+            "substringof('O''Brien%20%26%20Co'%2CBusinessPartnerFullName)"
+        )
+        assert c["headers"]["authorization"] == _SAP_BASIC
+        assert "apikey" not in c["headers"]
+
+    def test_write_fetches_csrf_token_and_replays_it_with_cookies(self):
+        out = call(
+            "sap",
+            "create_sales_order",
+            ["1000123", [{"material": "TG11", "quantity": 2}]],
+            env=SAP_TENANT_ENV,
+            responses=[
+                {
+                    "status": 200,
+                    "body": {"d": {"EntitySets": []}},
+                    "headers": {"x-csrf-token": "tok==", "set-cookie": "SAP_SESSIONID=abc; path=/"},
+                },
+                {"status": 201, "body": {"d": {"SalesOrder": "42", "SoldToParty": "1000123"}}},
+            ],
+        )
+        assert out["ok"], out["error"]
+        fetch_call, post = out["calls"]
+        assert fetch_call["url"] == (
+            "https://my1-api.s4hana.cloud.sap/sap/opu/odata/sap/API_SALES_ORDER_SRV/"
+        )
+        assert fetch_call["method"] == "GET"
+        assert fetch_call["headers"]["x-csrf-token"] == "Fetch"
+        assert fetch_call["headers"]["authorization"] == _SAP_BASIC
+        assert post["url"] == (
+            "https://my1-api.s4hana.cloud.sap/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder"
+        )
+        assert post["method"] == "POST"
+        assert post["headers"]["x-csrf-token"] == "tok=="
+        assert post["headers"]["cookie"] == "SAP_SESSIONID=abc"
+        assert post["json"]["SoldToParty"] == "1000123"
+        assert out["result"] == {"id": "42", "customer": "1000123"}
+
+    def test_sandbox_api_key_path_still_works(self):
+        out = call(
+            "sap",
+            "get_material",
+            ["TG11"],
+            env={
+                "TOOL_SAP_BASE_URL": "https://sandbox.api.sap.com/s4hanacloud",
+                "TOOL_SAP_API_KEY": "k",
+            },
+            responses=[{"status": 200, "body": {"d": {"Product": "TG11"}}}],
+        )
+        c = out["calls"][0]
+        assert c["url"] == (
+            "https://sandbox.api.sap.com/s4hanacloud/sap/opu/odata/sap/API_PRODUCT_SRV/"
+            "A_Product('TG11')?$format=json"
+        )
+        assert c["headers"]["apikey"] == "k"
+        assert "authorization" not in c["headers"]
+
+    def test_unconfigured_fails_before_network(self):
+        out = call("sap", "get_material", ["X"], env={"TOOL_SAP_BASE_URL": "https://x"})
+        assert not out["ok"]
+        assert "not configured" in out["error"]
+        assert out["calls"] == []
