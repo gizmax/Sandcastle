@@ -28,8 +28,13 @@ concurrency:
 
 jobs:
   python:
-    name: Python tests
+    name: Python tests (${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 is the floor in requires-python; 3.14 is what the image runs.
+        python-version: ["3.12", "3.14"]
     # ~17k tests run in ~13.5 min plus dashboard build and dependency install;
     # 20 min leaves headroom over the total setup + run time.
     timeout-minutes: 20
@@ -48,9 +53,21 @@ jobs:
           npm ci
           npm run build
 
+      # The runner tests drive runner.mjs / runner-openai.mjs against local
+      # stub servers with the exact SDK versions Dockerfile.runner installs
+      # (root package.json pins them; tests/test_runner_pins.py keeps the two
+      # in step). Without this they skip.
+      - name: Install runner SDKs
+        run: npm ci --no-audit --no-fund
+
+      - name: Runner tests (Node)
+        env:
+          SANDCASTLE_RUNNER_NODE_MODULES: ${{ github.workspace }}/node_modules
+        run: npm run test:runners
+
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           cache: pip
 
       - name: Install package + test extras
@@ -81,6 +98,8 @@ jobs:
         run: ruff check src/
 
       - name: Run pytest
+        env:
+          SANDCASTLE_RUNNER_NODE_MODULES: ${{ github.workspace }}/node_modules
         run: |
           python -m pytest tests/ -q --tb=line --timeout=60
 
