@@ -4103,7 +4103,13 @@ async def _x402_pay_and_retry(
     )
 
 
-_CLAUDE_SAMPLING_MODEL_RE = re.compile(r"^claude-(?:3|(?:opus|sonnet|haiku)-(?:3|4-[0-6])(?!\d))")
+# Family, major and an optional one- or two-digit minor. The minor must not run
+# into more digits, so the date in ``claude-sonnet-4-20250514`` is not read as
+# a minor version. Searched, not anchored: Bedrock and Vertex ids carry a
+# prefix (``us.anthropic.claude-sonnet-4-5-...``).
+_CLAUDE_VERSION_RE = re.compile(
+    r"claude-(?:opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?"
+)
 
 
 def _claude_accepts_sampling(api_model: str) -> bool:
@@ -4113,9 +4119,18 @@ def _claude_accepts_sampling(api_model: str) -> bool:
     parameters with a 400 ("temperature is deprecated for this model"), so an
     llm step on ``sonnet`` or ``opus`` failed on every call. Models up to the
     4.6 generation (and Haiku 4.5) still take it and keep the pinned low
-    temperature.
+    temperature. An id this cannot read gets no sampling parameters: losing
+    the pinned temperature is harmless, a 400 is not.
     """
-    return bool(_CLAUDE_SAMPLING_MODEL_RE.match(api_model or ""))
+    model = api_model or ""
+    if "claude-3" in model:
+        return True
+    match = _CLAUDE_VERSION_RE.search(model)
+    if not match:
+        return False
+    major = int(match.group(1))
+    minor = int(match.group(2)) if match.group(2) else 0
+    return major == 3 or (major == 4 and minor <= 6)
 
 
 _FEED_ITEM_LIMIT = 200
