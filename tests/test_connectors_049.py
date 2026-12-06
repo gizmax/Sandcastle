@@ -1206,3 +1206,62 @@ class TestZendeskAuth:
             "TOOL_ZENDESK_CLIENT_ID",
             "TOOL_ZENDESK_CLIENT_SECRET",
         ] in tool.alternative_credential_env_vars
+
+
+# ---------------------------------------------------------------------------
+# supabase - sb_secret_ keys are not JWTs and must not be sent as Bearer
+# ---------------------------------------------------------------------------
+
+_LEGACY_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.c2lnbmF0dXJl"
+
+
+class TestSupabaseKeys:
+    def test_secret_key_goes_only_in_apikey(self):
+        out = call(
+            "supabase",
+            "query",
+            ["orders", json.dumps({"select": "id", "limit": 2})],
+            env={
+                "TOOL_SUPABASE_URL": "https://xyz.supabase.co",
+                "TOOL_SUPABASE_SERVICE_KEY": "sb_secret_abc123",
+            },
+            responses=[{"status": 200, "body": []}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"].startswith("https://xyz.supabase.co/rest/v1/orders?")
+        assert c["headers"]["apikey"] == "sb_secret_abc123"
+        assert "authorization" not in c["headers"]
+
+    def test_legacy_jwt_key_keeps_bearer(self):
+        out = call(
+            "supabase",
+            "rpc",
+            ["do_it", "{}"],
+            env={
+                "TOOL_SUPABASE_URL": "https://xyz.supabase.co",
+                "TOOL_SUPABASE_SERVICE_KEY": _LEGACY_JWT,
+            },
+            responses=[{"status": 200, "body": {}}],
+        )
+        c = out["calls"][0]
+        assert c["url"] == "https://xyz.supabase.co/rest/v1/rpc/do_it"
+        assert c["headers"]["apikey"] == _LEGACY_JWT
+        assert c["headers"]["authorization"] == f"Bearer {_LEGACY_JWT}"
+
+    def test_storage_upload_with_secret_key_has_no_bearer(self):
+        out = call(
+            "supabase",
+            "upload_file",
+            ["docs", "a.txt", base64.b64encode(b"hi").decode(), "text/plain"],
+            env={
+                "TOOL_SUPABASE_URL": "https://xyz.supabase.co",
+                "TOOL_SUPABASE_SERVICE_KEY": "sb_secret_abc123",
+            },
+            responses=[{"status": 200, "body": {"Key": "docs/a.txt"}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://xyz.supabase.co/storage/v1/object/docs/a.txt"
+        assert c["headers"]["apikey"] == "sb_secret_abc123"
+        assert "authorization" not in c["headers"]
