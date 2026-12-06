@@ -64,6 +64,10 @@ Every step has `id`, `type`, optional `depends_on: [...]`, optional `model:`, op
   Use `re.search/match/sub/findall(pattern_string, text)` directly instead of compiling.
 - parse: `type: parse`, `prompt: "{input.file}"`, `parse_config: { output: markdown,
   pages: null, ocr: false, ocr_engine: auto }`. Extracts text/tables from a document.
+  `ocr_engine`: auto | pymupdf | paddleocr-vl | chandra | glm-ocr. `auto` OCRs scanned
+  PDFs (or all pages with `ocr: true`) with OCR_BACKEND (default paddleocr-vl =
+  PaddleOCR-VL-1.8, installed separately: `pip install "paddleocr[doc-parser]>=3.8,<3.9"
+  paddlepaddle`). OCR_SERVER_URL points it at an OpenAI-compatible (vLLM) OCR server.
 - sensor: `sensor_config: { url, condition: "status_code == 200", check_interval: 60,
   timeout: 86400, method, headers }`. Polls until the condition holds (durable wait).
 - race: `race_config: { branches: [[stepA], [stepB]], validator: "len(str(output)) > 0" }`.
