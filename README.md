@@ -1,6 +1,6 @@
 # Sandcastle
 
-**Build once. Run anywhere.** Sandcastle is an open-source, production-ready orchestrator for AI agents. **Describe a workflow in plain English and it builds it** (or write the YAML yourself); run it on **any model** — Claude, GPT, Mistral, or a local model on your own box — and move between them with one line; deploy it **your way** — cloud, your own server, fully air-gapped, or EU-only; and it **gets better over time**, on its own. Local models run at `$0/run` with hard data-residency enforcement and a tamper-evident audit trail; the cloud is there too, with 7 providers and auto-failover, 26 step types, verified templates, and a full dashboard. Sovereign by default. European-built.
+**Build once. Run anywhere.** Sandcastle is an open-source, production-ready orchestrator for AI agents. **Describe a workflow in plain English and it builds it** (or write the YAML yourself); run it on **any model** — Claude, GPT, Mistral, or a local model on your own box — and move between them with one line; deploy it **your way** — cloud, your own server, fully air-gapped, or EU-only; and it **gets better over time**, on its own. Local models run at `$0/run` with hard data-residency enforcement and a tamper-evident audit trail; the cloud is there too, with 8 providers and auto-failover, 26 step types, verified templates, and a full dashboard. Sovereign by default. European-built.
 
 [![PyPI](https://img.shields.io/badge/PyPI-v0.47.0-blue?style=flat-square)](https://pypi.org/project/sandcastle-ai/0.47.0/)
 [![License: BSL 1.1](https://img.shields.io/badge/License-BSL_1.1-blue.svg)](LICENSE)
@@ -645,7 +645,7 @@ Once connected, ask your AI assistant to:
 | Capability | |
 |---|---|
 | **Pluggable sandbox backends** (E2B, Docker, Local, Cloudflare) | Yes |
-| **Multi-provider model routing** (Claude, OpenAI, MiniMax, Google/Gemini, Mistral, Ollama, oMLX) | Yes |
+| **Multi-provider model routing** (Claude, OpenAI, MiniMax, Google/Gemini, Mistral, Ollama, oMLX, NVIDIA NIM) | Yes |
 | **⚡ Spark Mode** — auto-detects NVIDIA DGX Spark, local-inference defaults, $0/run, air-gappable | Yes |
 | **63 built-in integrations** across 11 categories | Yes |
 | **27 step types** (standard, llm, http, code, race, sensor, gate, parse, managed-agent, acp...) | Yes |
@@ -767,17 +767,26 @@ Use different AI providers per step. Claude for quality-critical tasks, cheaper 
 
 | Model ID | Provider | Runner | Pricing (per 1M tokens) |
 |----------|----------|--------|-------------------------|
-| `sonnet` | Claude (Anthropic) | Claude Agent SDK | $3 in / $15 out |
-| `opus` | Claude (Anthropic) | Claude Agent SDK | $15 in / $75 out |
-| `haiku` | Claude (Anthropic) | Claude Agent SDK | $0.80 in / $4 out |
-| `openai/codex-mini` | OpenAI | OpenAI-compatible | $0.25 in / $2 out |
-| `openai/codex` | OpenAI | OpenAI-compatible | $1.25 in / $10 out |
-| `minimax/m2.5` | MiniMax | OpenAI-compatible | $0.30 in / $1.20 out |
-| `google/gemini-2.5-pro` | Google (via OpenRouter) | OpenAI-compatible | $4 in / $20 out |
-| `omlx/llama-4-scout` | oMLX (local) | OpenAI-compatible | Free (self-hosted) |
-| `omlx/mistral-small` | oMLX (local) | OpenAI-compatible | Free (self-hosted) |
-| `omlx/gemma-3` | oMLX (local) | OpenAI-compatible | Free (self-hosted) |
-| `omlx/qwen-3` | oMLX (local) | OpenAI-compatible | Free (self-hosted) |
+| `sonnet` / `claude/sonnet-5.5` | Claude (Anthropic) — Sonnet 5.5 | Claude Agent SDK | $2 in / $10 out |
+| `opus` / `claude/opus-5.5` | Claude (Anthropic) — Opus 5.5 | Claude Agent SDK | $4 in / $20 out |
+| `haiku` / `claude/haiku-5.5` | Claude (Anthropic) — Haiku 5.5 | Claude Agent SDK | $0.10 in / $0.50 out (prompts up to 100K tokens) |
+| `claude/fable-5.2` | Claude (Anthropic) — Fable 5.2 | Claude Agent SDK | $8 in / $40 out |
+| `claude/opus-5` / `claude/sonnet-5` / `claude/haiku-4.5` | Claude (Anthropic), previous generation | Claude Agent SDK | $5/$25 · $2/$10 · $1/$5 |
+| `openai/gpt-6.2-astra` | OpenAI | OpenAI-compatible | $8 in / $40 out |
+| `openai/gpt-6.2-sol` (alias `openai/codex`) | OpenAI | OpenAI-compatible | $2 in / $10 out |
+| `openai/gpt-6.1-terra` (alias `openai/codex-mini`) | OpenAI | OpenAI-compatible | $1 in / $5 out |
+| `openai/gpt-6-luna` | OpenAI | OpenAI-compatible | $0.10 in / $0.50 out |
+| `minimax/m4` (alias `minimax/m2.5`) | MiniMax | OpenAI-compatible | $0.80 in / $3.10 out |
+| `minimax/m3.1-flash` | MiniMax | OpenAI-compatible | $0.15 in / $0.60 out |
+| `google/gemini-3.1-pro-preview` | Google (via OpenRouter) | OpenAI-compatible | $2 in / $12 out |
+| `google/gemini-3.8-flash` (alias `google/gemini-2.5-pro`) | Google (via OpenRouter) | OpenAI-compatible | $0.75 in / $3.75 out (until 2026-12-31) |
+| `mistral/large` | Mistral (EU) — Large 4 | OpenAI-compatible | $0.70 in / $2.10 out |
+| `mistral/small` / `mistral/codestral` | Mistral (EU) | OpenAI-compatible | $0.10/$0.30 · $0.30/$0.90 |
+| `ollama` | Ollama (local, `gemma4:e4b`) | OpenAI-compatible | Free (self-hosted) |
+| `omlx/llama-4-scout` · `omlx/mistral-small` · `omlx/gemma-3` · `omlx/gemma-4` · `omlx/qwen-3` · `omlx/qwen-3.8` | oMLX (local) | OpenAI-compatible | Free (self-hosted) |
+| `nim/llama-3.1-70b` · `nim/llama-3.1-8b` · `nim/llama-3.3-70b` · `nim/mixtral-8x7b` · `nim/qwen2.5-coder-32b` · `nim/gpt-oss-120b` | NVIDIA NIM / vLLM (local) | OpenAI-compatible | Free (self-hosted) |
+
+Older keys keep working: `openai/codex`, `openai/codex-mini`, `minimax/m2.5` and `google/gemini-2.5-pro` now resolve to the models their vendors name as successors (the original models are shut down or no longer served). `mistral/codestral` points at `codestral-latest`, which Mistral retires on 2026-12-31.
 
 ```yaml
 steps:
@@ -792,7 +801,7 @@ steps:
 
   - id: "classify"
     depends_on: ["research"]
-    model: openai/codex-mini       # OpenAI for classification
+    model: openai/gpt-6.1-terra    # OpenAI for classification
     prompt: "Classify the industry."
 ```
 
@@ -819,12 +828,12 @@ any supported provider:
 ```bash
 # Switch to Mistral (EU data residency)
 export SANDCASTLE_ADVISOR_PROVIDER=mistral
-export SANDCASTLE_ADVISOR_MODEL=mistral-large-latest
+export SANDCASTLE_ADVISOR_MODEL=mistral-large-4-0
 export MISTRAL_API_KEY=your-key
 
 # Switch to local Ollama (100% private, no cloud)
 export SANDCASTLE_ADVISOR_PROVIDER=ollama
-export SANDCASTLE_ADVISOR_MODEL=llama3.2
+export SANDCASTLE_ADVISOR_MODEL=gemma4:e4b
 ```
 
 #### EU Data Residency Mode
@@ -1041,7 +1050,7 @@ steps:
     depends_on: ["check-api"]
     branches:
       - id: "openai-branch"
-        model: openai/codex-mini
+        model: openai/gpt-6.1-terra
         prompt: "Analyze {steps.check-api.output}"
       - id: "claude-branch"
         model: haiku

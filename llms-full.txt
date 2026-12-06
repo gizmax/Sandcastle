@@ -36,10 +36,16 @@ inside strings.
 
 ## Valid model aliases
 
-`sonnet`, `opus`, `haiku` (anthropic); `openai/codex`, `openai/codex-mini`;
-`google/gemini-2.5-pro`; `mistral/large`, `mistral/small`, `mistral/codestral`;
-`minimax/m2.5`; `ollama`; `omlx/qwen-3`, `omlx/gemma-3`, `omlx/llama-4-scout`,
-`omlx/mistral-small`. Keep `model:` pins to race branches / consensus votes / judges;
+`sonnet`, `opus`, `haiku` (anthropic; Sonnet/Opus/Haiku 5.5), `claude/fable-5.2`,
+`claude/opus-5.5`, `claude/sonnet-5.5`, `claude/haiku-5.5`, `claude/opus-5`, `claude/sonnet-5`,
+`claude/haiku-4.5`; `openai/gpt-6.2-astra`, `openai/gpt-6.2-sol`, `openai/gpt-6.1-terra`,
+`openai/gpt-6-luna`; `google/gemini-3.8-flash`, `google/gemini-3.1-pro-preview`;
+`mistral/large`, `mistral/small`, `mistral/codestral`; `minimax/m4`, `minimax/m3.1-flash`;
+`ollama`; `omlx/qwen-3`, `omlx/qwen-3.8`, `omlx/gemma-3`, `omlx/gemma-4`,
+`omlx/llama-4-scout`, `omlx/mistral-small`; `nim/llama-3.1-70b`, `nim/llama-3.1-8b`,
+`nim/llama-3.3-70b`, `nim/mixtral-8x7b`, `nim/qwen2.5-coder-32b`, `nim/gpt-oss-120b`.
+Legacy keys `openai/codex`, `openai/codex-mini`, `minimax/m2.5` and `google/gemini-2.5-pro`
+still resolve (to gpt-6.2-sol, gpt-6.1-terra, MiniMax-M4 and Gemini 3.8 Flash). Keep `model:` pins to race branches / consensus votes / judges;
 leave everything else on `default_model`.
 
 ## Step types
@@ -168,7 +174,7 @@ steps:
     prompt: "Draft a refund decision message for {steps.policy.output}."
   - id: draft_b
     type: standard
-    model: google/gemini-2.5-pro
+    model: google/gemini-3.8-flash
     prompt: "Draft a refund decision message for {steps.policy.output}."
   - id: draft
     type: race
