@@ -207,3 +207,29 @@ async def test_empty_feed_body_fails_retryably_unless_opted_out():
     assert result.status == "failed" and result.retryable
     passthrough = await _run_feed_step("", fail_on_error=False)
     assert passthrough.status == "completed" and passthrough.output["items"] == []
+
+
+def test_claude_sampling_reads_dated_and_prefixed_ids():
+    from sandcastle.engine.executor import _claude_accepts_sampling
+
+    for model in ("claude-sonnet-4-20250514", "claude-opus-4-1-20250805",
+                  "claude-sonnet-4-5-20250929", "us.anthropic.claude-sonnet-4-5",
+                  "anthropic.claude-haiku-4-5-20251001-v1:0", "claude-sonnet-4-5@20250929",
+                  "us.anthropic.claude-3-5-sonnet-20241022-v2:0"):
+        assert _claude_accepts_sampling(model), model
+    for model in ("us.anthropic.claude-opus-4-7", "claude-opus-4-7-20260401",
+                  "claude-opus-4-10", "gpt-5", ""):
+        assert not _claude_accepts_sampling(model), model
+
+
+def test_integer_fields_reject_junk_with_the_field_name():
+    import pytest
+
+    null_chars = parse_yaml_string(_wf("      max_chars: null"))
+    assert null_chars.steps[0].http_config.max_chars == 5000
+    with pytest.raises(ValueError, match="http_config.max_chars must be an integer"):
+        parse_yaml_string(_wf("      max_chars: lots"))
+    with pytest.raises(ValueError, match="max_parallel must be an integer"):
+        parse_yaml_string(_wf("").replace("    type: http\n", "    type: http\n    max_parallel: many\n"))
+    with pytest.raises(ValueError, match="max_parallel must be an integer"):
+        parse_yaml_string(_wf("").replace("    type: http\n", "    type: http\n    max_parallel: 2.5\n"))

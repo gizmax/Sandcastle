@@ -1314,6 +1314,22 @@ def _parse_payment_config(data: Any) -> PaymentConfig | None:
     )
 
 
+def _parse_int_field(value: Any, default: int, name: str) -> int:
+    """Read an integer workflow field; ``None`` means the default.
+
+    A non-integer value raises a ValueError naming the field, instead of the
+    bare ``int()`` error a workflow author cannot place.
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer, got {value!r}") from exc
+
+
 def _parse_http_config(data: dict | None) -> HttpConfig | None:
     """Parse HTTP step configuration from YAML data."""
     if data is None:
@@ -1329,7 +1345,7 @@ def _parse_http_config(data: dict | None) -> HttpConfig | None:
         fail_on_error=bool(data.get("fail_on_error", True)),
         payment=_parse_payment_config(data.get("payment")),
         parse=str(data.get("parse", "") or ""),
-        max_chars=int(data.get("max_chars", 5000)),
+        max_chars=_parse_int_field(data.get("max_chars"), 5000, "http_config.max_chars"),
     )
 
 
@@ -1750,7 +1766,7 @@ def _parse_step(data: dict, defaults: dict) -> StepDefinition:
         max_turns=data.get("max_turns", defaults.get("max_turns", 10)),
         timeout=data.get("timeout", defaults.get("timeout", 300)),
         parallel_over=data.get("parallel_over"),
-        max_parallel=int(data.get("max_parallel", 0) or 0),
+        max_parallel=_parse_int_field(data.get("max_parallel"), 0, "max_parallel"),
         output_schema=data.get("output_schema"),
         retry=_parse_retry(data.get("retry")),
         fallback=_parse_fallback(data.get("fallback")),
