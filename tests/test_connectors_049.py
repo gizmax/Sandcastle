@@ -1864,3 +1864,57 @@ class TestSendgridContacts:
         )
         assert "o\\'neil" in out["calls"][0]["json"]["query"]
         assert "O\\'Neil" in out["calls"][0]["json"]["query"]
+
+
+# ---------------------------------------------------------------------------
+# cloudflare-workers - KV keys must be percent-encoded (unverified in triage)
+# ---------------------------------------------------------------------------
+
+CF_ENV = {"TOOL_CLOUDFLARE_API_TOKEN": "cf-tok", "TOOL_CLOUDFLARE_ACCOUNT_ID": "acc1"}
+
+
+class TestCloudflareKv:
+    def test_kv_put_encodes_key_and_sends_octet_stream(self):
+        out = call(
+            "cloudflare-workers",
+            "kv_put",
+            ["ns1", "users/42?x#y", "v"],
+            env=CF_ENV,
+            responses=[{"status": 200, "body": {"success": True}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == (
+            "https://api.cloudflare.com/client/v4/accounts/acc1/storage/kv/namespaces/ns1"
+            "/values/users%2F42%3Fx%23y"
+        )
+        assert c["method"] == "PUT"
+        assert c["headers"]["authorization"] == "Bearer cf-tok"
+        assert c["headers"]["content-type"] == "application/octet-stream"
+        assert c["body"] == "v"
+
+    def test_kv_get_encodes_key(self):
+        out = call(
+            "cloudflare-workers",
+            "kv_get",
+            ["ns1", "a b"],
+            env=CF_ENV,
+            responses=[{"status": 200, "body": "val"}],
+        )
+        assert out["calls"][0]["url"].endswith("/values/a%20b")
+        assert out["result"] == {"key": "a b", "value": "val"}
+
+    def test_list_namespaces_requests_largest_page(self):
+        out = call(
+            "cloudflare-workers",
+            "list_kv_namespaces",
+            [],
+            env=CF_ENV,
+            responses=[
+                {"status": 200, "body": {"success": True, "result": [{"id": "n", "title": "t"}]}}
+            ],
+        )
+        assert out["calls"][0]["url"] == (
+            "https://api.cloudflare.com/client/v4/accounts/acc1/storage/kv/namespaces?per_page=1000"
+        )
+        assert out["result"] == [{"id": "n", "title": "t"}]

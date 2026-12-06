@@ -115,18 +115,26 @@ export async function delete_worker(scriptName) {
 }
 
 export async function list_kv_namespaces() {
-  const result = await api(`/accounts/${ACCOUNT}/storage/kv/namespaces`);
+  // Paginated (default page size 20, max 1000); ask for the largest page.
+  const result = await api(`/accounts/${ACCOUNT}/storage/kv/namespaces?per_page=1000`);
   return (result || []).map((ns) => ({
     id: ns.id,
     title: ns.title,
   }));
 }
 
+// "Use percent-encoding to define key names as part of a URL." A raw key
+// containing / ? # % or spaces addressed a different key or failed.
+// https://developers.cloudflare.com/api/resources/kv/subresources/namespaces/subresources/values/methods/update/
+function kvValueUrl(namespaceId, key) {
+  return `${BASE}/accounts/${ACCOUNT}/storage/kv/namespaces/${encodeURIComponent(namespaceId)}/values/${encodeURIComponent(key)}`;
+}
+
 export async function kv_get(namespaceId, key) {
   const { signal, clear } = makeSignal();
   try {
     const resp = await fetch(
-      `${BASE}/accounts/${ACCOUNT}/storage/kv/namespaces/${namespaceId}/values/${key}`,
+      kvValueUrl(namespaceId, key),
       {
         signal,
         headers: { "Authorization": `Bearer ${TOKEN}` },
@@ -148,13 +156,14 @@ export async function kv_put(namespaceId, key, value) {
   const { signal, clear } = makeSignal();
   try {
     const resp = await fetch(
-      `${BASE}/accounts/${ACCOUNT}/storage/kv/namespaces/${namespaceId}/values/${key}`,
+      kvValueUrl(namespaceId, key),
       {
         method: "PUT",
         signal,
         headers: {
           "Authorization": `Bearer ${TOKEN}`,
-          "Content-Type": "text/plain",
+          // The documented raw-body form is application/octet-stream.
+          "Content-Type": "application/octet-stream",
         },
         body: value,
       },
