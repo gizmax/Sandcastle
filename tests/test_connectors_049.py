@@ -1538,3 +1538,38 @@ class TestExa:
         assert not out["ok"]
         assert "CRAWL_NOT_FOUND" in out["error"]
         assert len(out["calls"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# tavily - key goes in Authorization: Bearer, not the JSON body
+# ---------------------------------------------------------------------------
+
+
+class TestTavily:
+    def test_search_sends_bearer_and_no_key_in_body(self):
+        out = call(
+            "tavily",
+            "search",
+            ["sandbox security", json.dumps({"max_results": 3, "topic": "news"})],
+            env={"TOOL_TAVILY_API_KEY": "tvly-abc"},
+            responses=[{"status": 200, "body": {"results": [], "query": "sandbox security"}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://api.tavily.com/search"
+        assert c["headers"]["authorization"] == "Bearer tvly-abc"
+        assert c["json"] == {"query": "sandbox security", "max_results": 3, "topic": "news"}
+        assert "api_key" not in c["body"]
+
+    def test_extract_sends_bearer_and_no_key_in_body(self):
+        out = call(
+            "tavily",
+            "extract",
+            [["https://e.com"]],
+            env={"TOOL_TAVILY_API_KEY": "tvly-abc"},
+            responses=[{"status": 200, "body": {"results": [], "failed_results": []}}],
+        )
+        c = out["calls"][0]
+        assert c["url"] == "https://api.tavily.com/extract"
+        assert c["headers"]["authorization"] == "Bearer tvly-abc"
+        assert "api_key" not in c["json"]
