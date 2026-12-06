@@ -1446,3 +1446,95 @@ class TestFirecrawlV2:
         )
         assert out["calls"][0]["url"] == "https://api.firecrawl.dev/v2/map"
         assert out["result"] == {"success": True, "links": ["https://e.com/a", "https://e.com/b"]}
+
+
+# ---------------------------------------------------------------------------
+# exa - /findSimilar deprecated; useAutoprompt ignored
+# ---------------------------------------------------------------------------
+
+EXA_ENV = {"TOOL_EXA_API_KEY": "exa-key"}
+
+
+class TestExa:
+    def test_search_no_longer_sends_use_autoprompt(self):
+        out = call(
+            "exa",
+            "search",
+            ["rust async", "3", "auto", "true"],
+            env=EXA_ENV,
+            responses=[{"status": 200, "body": {"results": [{"id": "1", "url": "u"}]}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://api.exa.ai/search"
+        assert c["headers"]["x-api-key"] == "exa-key"
+        assert c["json"] == {"query": "rust async", "numResults": 3, "type": "auto"}
+        assert out["result"]["autopromptString"] is None
+
+    def test_find_similar_uses_contents_then_search(self):
+        out = call(
+            "exa",
+            "find_similar",
+            ["https://blog.example.com/post", "2"],
+            env=EXA_ENV,
+            responses=[
+                {
+                    "status": 200,
+                    "body": {
+                        "results": [
+                            {
+                                "url": "https://blog.example.com/post",
+                                "title": "Tokio internals",
+                                "text": "How the  scheduler\nworks",
+                            }
+                        ]
+                    },
+                },
+                {
+                    "status": 200,
+                    "body": {
+                        "results": [
+                            {"id": "s", "url": "https://blog.example.com/post/", "title": "self"},
+                            {"id": "a", "url": "https://a.com", "title": "A"},
+                            {"id": "b", "url": "https://b.com", "title": "B"},
+                        ]
+                    },
+                },
+            ],
+        )
+        assert out["ok"], out["error"]
+        urls = [c["url"] for c in out["calls"]]
+        assert urls == ["https://api.exa.ai/contents", "https://api.exa.ai/search"]
+        assert "/findSimilar" not in " ".join(urls)
+        assert out["calls"][0]["json"] == {
+            "urls": ["https://blog.example.com/post"],
+            "text": {"maxCharacters": 400},
+        }
+        assert out["calls"][1]["json"] == {
+            "query": "Tokio internals - How the scheduler works",
+            "numResults": 3,
+            "type": "auto",
+        }
+        assert [r["id"] for r in out["result"]["results"]] == ["a", "b"]
+
+    def test_find_similar_unreadable_source_is_an_error(self):
+        out = call(
+            "exa",
+            "find_similar",
+            ["https://x.invalid"],
+            env=EXA_ENV,
+            responses=[
+                {
+                    "status": 200,
+                    "body": {
+                        "results": [],
+                        "statuses": [
+                            {"id": "x", "status": "error", "error": {"tag": "CRAWL_NOT_FOUND"}}
+                        ],
+                    },
+                }
+            ],
+        )
+        assert not out["ok"]
+        assert "CRAWL_NOT_FOUND" in out["error"]
+        assert len(out["calls"]) == 1

@@ -39,12 +39,13 @@ async function api(path, body) {
 
 export async function search(query, num_results = "10", type = "auto", use_autoprompt = "false") {
   const numRes = typeof num_results === "string" ? parseInt(num_results, 10) : num_results;
-  const autoprompt = use_autoprompt === "true" || use_autoprompt === true;
+  // use_autoprompt is kept for call compatibility only: the API ignores
+  // useAutoprompt and no longer returns autopromptString or score.
+  void use_autoprompt;
   const data = await api("/search", {
     query,
     numResults: numRes,
     type,
-    useAutoprompt: autoprompt,
   });
   return {
     results: (data.results || []).map((r) => ({
@@ -81,11 +82,45 @@ export async function get_contents(ids, text = "true", highlights = "false") {
   };
 }
 
+const SIMILAR_QUERY_CHARS = 400;
+
+function sameUrl(a, b) {
+  const norm = (u) => String(u || "").replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/+$/, "");
+  return norm(a) === norm(b);
+}
+
+/**
+ * POST /findSimilar is deprecated: "Search has no direct URL-similarity
+ * equivalent. Use /search with a descriptive query based on the source page"
+ * and "Fetch the page with /contents first if you need its text."
+ * https://docs.exa.ai/reference/find-similar-links
+ * So: read the page's title and opening text, search with that, and drop
+ * the source page itself from the results.
+ */
 export async function find_similar(url, num_results = "10") {
   const numRes = typeof num_results === "string" ? parseInt(num_results, 10) : num_results;
-  const data = await api("/findSimilar", { url, numResults: numRes });
+  const page = await api("/contents", {
+    urls: [url],
+    text: { maxCharacters: SIMILAR_QUERY_CHARS },
+  });
+  const src = (page.results || [])[0];
+  if (!src || (!src.title && !src.text)) {
+    const status = (page.statuses || [])[0];
+    throw new Error(
+      `Exa could not read ${url} to build a similarity query` +
+        (status?.error ? `: ${JSON.stringify(status.error)}` : ""),
+    );
+  }
+  const query = [src.title, src.text]
+    .filter(Boolean)
+    .join(" - ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, SIMILAR_QUERY_CHARS);
+  const data = await api("/search", { query, numResults: numRes + 1, type: "auto" });
+  const results = (data.results || []).filter((r) => !sameUrl(r.url, url)).slice(0, numRes);
   return {
-    results: (data.results || []).map((r) => ({
+    results: results.map((r) => ({
       id: r.id,
       url: r.url,
       title: r.title,
