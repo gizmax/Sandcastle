@@ -6447,7 +6447,10 @@ async def _execute_parse_step(
     try:
         from sandcastle.engine.docparse import parse_document
 
-        result = parse_document(
+        # OCR runs a vision model for seconds to minutes per page; keep it off
+        # the event loop so the API and other runs stay responsive.
+        result = await asyncio.to_thread(
+            parse_document,
             path=file_path,
             output_format=cfg.output,
             pages=cfg.pages,
