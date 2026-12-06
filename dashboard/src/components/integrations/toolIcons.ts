@@ -265,7 +265,11 @@ export const CREDENTIAL_LABELS: Record<string, { label: string; hint?: string }>
   // Zendesk
   TOOL_ZENDESK_SUBDOMAIN: { label: "Subdomain", hint: "yourorg" },
   TOOL_ZENDESK_EMAIL: { label: "Email" },
-  TOOL_ZENDESK_API_TOKEN: { label: "API Token" },
+  TOOL_ZENDESK_API_TOKEN: { label: "API Token (legacy, disabled 2027-04-30)" },
+  TOOL_ZENDESK_OAUTH_TOKEN: { label: "OAuth Access Token" },
+  TOOL_ZENDESK_CLIENT_ID: { label: "OAuth Client ID" },
+  TOOL_ZENDESK_CLIENT_SECRET: { label: "OAuth Client Secret" },
+  TOOL_ZENDESK_OAUTH_SCOPE: { label: "OAuth Scope (optional)" },
   // Google Drive
   TOOL_GOOGLE_SERVICE_ACCOUNT: { label: "Service Account JSON" },
   // Google Sheets
@@ -314,7 +318,9 @@ export const CREDENTIAL_LABELS: Record<string, { label: string; hint?: string }>
   TOOL_MCP_SERVER_URL: { label: "Server URL", hint: "http://localhost:3000" },
   // SAP
   TOOL_SAP_BASE_URL: { label: "Base URL" },
-  TOOL_SAP_API_KEY: { label: "API Key" },
+  TOOL_SAP_API_KEY: { label: "API Key (SAP sandbox only)" },
+  TOOL_SAP_USERNAME: { label: "Communication User" },
+  TOOL_SAP_PASSWORD: { label: "Password" },
   // Shopify
   TOOL_SHOPIFY_STORE: { label: "Store Domain", hint: "yourstore.myshopify.com" },
   TOOL_SHOPIFY_ACCESS_TOKEN: { label: "Admin Access Token", hint: "shpat_..." },
@@ -324,10 +330,16 @@ export const CREDENTIAL_LABELS: Record<string, { label: string; hint?: string }>
   TOOL_QUICKBOOKS_REFRESH_TOKEN: { label: "Refresh Token" },
   TOOL_QUICKBOOKS_REALM_ID: { label: "Realm ID (Company ID)" },
   // Helios
-  TOOL_HELIOS_BASE_URL: { label: "Base URL" },
-  TOOL_HELIOS_API_KEY: { label: "API Key" },
+  TOOL_HELIOS_BASE_URL: { label: "Inuvio Server URL", hint: "https://helios.yourorg.cz" },
+  TOOL_HELIOS_USERNAME: { label: "Username" },
+  TOOL_HELIOS_PASSWORD: { label: "Password" },
+  TOOL_HELIOS_DATABASE: { label: "Database" },
+  TOOL_HELIOS_WINDOWS_AUTH: { label: "Windows authentication (optional)", hint: "true" },
+  TOOL_HELIOS_INVOICE_SERIES: { label: "Invoice document series (optional)" },
   // Abra
   TOOL_ABRA_BASE_URL: { label: "Base URL" },
+  TOOL_ABRA_CONNECTION: { label: "Connection name", hint: "data" },
+  TOOL_ABRA_INVOICE_DOCQUEUE_ID: { label: "Invoice document queue ID (optional)" },
   TOOL_ABRA_USERNAME: { label: "Username" },
   TOOL_ABRA_PASSWORD: { label: "Password" },
   // Vercel

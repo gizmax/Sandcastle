@@ -4233,7 +4233,7 @@ const MOCK_TOOLS: MockTool[] = [
     icon: "helios",
     configured: true,
     missing_credentials: [],
-    credential_env_vars: ["TOOL_HELIOS_BASE_URL", "TOOL_HELIOS_API_KEY"],
+    credential_env_vars: ["TOOL_HELIOS_BASE_URL", "TOOL_HELIOS_USERNAME", "TOOL_HELIOS_PASSWORD", "TOOL_HELIOS_DATABASE"],
     functions: [
       { name: "get_contacts", description: "Search contacts (business partners)", parameters: {} },
       { name: "get_invoices", description: "List issued invoices", parameters: {} },
@@ -4242,7 +4242,7 @@ const MOCK_TOOLS: MockTool[] = [
       { name: "get_stock", description: "Query warehouse stock levels", parameters: {} },
     ],
     connections: [
-      { name: "production", tool_name: "helios", credentials_configured: ["TOOL_HELIOS_BASE_URL", "TOOL_HELIOS_API_KEY"], credentials_missing: [], created_at: h(72) },
+      { name: "production", tool_name: "helios", credentials_configured: ["TOOL_HELIOS_BASE_URL", "TOOL_HELIOS_USERNAME", "TOOL_HELIOS_PASSWORD", "TOOL_HELIOS_DATABASE"], credentials_missing: [], created_at: h(72) },
     ],
   },
   {
@@ -4251,8 +4251,8 @@ const MOCK_TOOLS: MockTool[] = [
     category: "erp",
     icon: "abra",
     configured: false,
-    missing_credentials: ["TOOL_ABRA_BASE_URL", "TOOL_ABRA_USERNAME", "TOOL_ABRA_PASSWORD"],
-    credential_env_vars: ["TOOL_ABRA_BASE_URL", "TOOL_ABRA_USERNAME", "TOOL_ABRA_PASSWORD"],
+    missing_credentials: ["TOOL_ABRA_BASE_URL", "TOOL_ABRA_CONNECTION", "TOOL_ABRA_USERNAME", "TOOL_ABRA_PASSWORD"],
+    credential_env_vars: ["TOOL_ABRA_BASE_URL", "TOOL_ABRA_CONNECTION", "TOOL_ABRA_USERNAME", "TOOL_ABRA_PASSWORD"],
     functions: [
       { name: "get_firms", description: "Search business partners (firms)", parameters: {} },
       { name: "get_issued_invoices", description: "List issued invoices", parameters: {} },
