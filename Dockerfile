@@ -11,7 +11,7 @@ RUN npm run build
 
 
 # -- Python builder stage --
-FROM python:3.12-slim AS builder
+FROM python:3.14-slim AS builder
 
 WORKDIR /build
 
@@ -34,7 +34,7 @@ RUN pip install --no-cache-dir ".[docker,memory]"
 
 
 # -- Runtime stage --
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 # DejaVu gives the PDF renderer a Unicode font - without it non-latin-1
 # text (Czech, Polish, ...) degrades to '?' via the Helvetica fallback.
