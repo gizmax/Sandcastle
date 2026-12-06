@@ -251,3 +251,21 @@ def test_integer_fields_reject_junk_with_the_field_name():
         parse_yaml_string(_wf("").replace("    type: http\n", "    type: http\n    max_parallel: many\n"))
     with pytest.raises(ValueError, match="max_parallel must be an integer"):
         parse_yaml_string(_wf("").replace("    type: http\n", "    type: http\n    max_parallel: 2.5\n"))
+
+
+def test_claude_refusal_is_named_and_still_a_key_error():
+    import pytest
+
+    from sandcastle.engine.providers import ClaudeRefusal, claude_response_text
+
+    data = {"model": "claude-sonnet-5-5", "content": [], "stop_reason": "refusal",
+            "stop_details": {"type": "refusal", "category": "cyber", "explanation": "Declined."}}
+    with pytest.raises(KeyError) as exc:
+        claude_response_text(data)
+    assert isinstance(exc.value, ClaudeRefusal) and exc.value.category == "cyber"
+    assert "claude-sonnet-5-5" in str(exc.value) and "(cyber)" in str(exc.value)
+    # A null category is a normal value, and partial text is discarded.
+    partial = {"content": [{"type": "text", "text": "half an ans"}], "stop_reason": "refusal",
+               "stop_details": {"type": "refusal", "category": None, "explanation": None}}
+    with pytest.raises(ClaudeRefusal):
+        claude_response_text(partial)

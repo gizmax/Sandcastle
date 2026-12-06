@@ -35,7 +35,11 @@ from sandcastle.engine.dag import (
 from sandcastle.engine.events import event_bus
 from sandcastle.engine.http_transport import build_pinned_transport as _build_pinned_transport
 from sandcastle.engine.payments import PaymentRefused as _PaymentRefused
-from sandcastle.engine.providers import claude_api_model_id, claude_response_text
+from sandcastle.engine.providers import (
+    ClaudeRefusal,
+    claude_api_model_id,
+    claude_response_text,
+)
 from sandcastle.engine.sandshore import (
     SandshoreError,
     SandshoreRuntime,
@@ -3768,6 +3772,22 @@ async def _execute_llm_step(
             cost_usd=cost,
             duration_seconds=duration,
             status="completed",
+        )
+    except ClaudeRefusal as e:
+        # Deterministic: the same model declines the same request again, so a
+        # retry only burns the retry budget.
+        return StepResult(
+            step_id=step.id,
+            status="failed",
+            error=str(e),
+            cost_usd=_safe_cost(
+                e.usage.get("input_tokens", 0),
+                e.usage.get("output_tokens", 0),
+                model_info.input_price_per_m,
+                model_info.output_price_per_m,
+            ) if e.billed else 0.0,
+            duration_seconds=time.monotonic() - started_at,
+            retryable=False,
         )
     except Exception as e:
         duration = time.monotonic() - started_at

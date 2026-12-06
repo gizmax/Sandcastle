@@ -772,12 +772,67 @@ def get_failover() -> ProviderFailover:
     return _failover_instance
 
 
+class ClaudeRefusal(KeyError):
+    """A Claude safety classifier declined the request.
+
+    Opus 5 / 5.5, Sonnet 5.5, Haiku 5.5 and the Fable line answer a declined
+    request with HTTP 200, ``stop_reason: "refusal"`` and usually empty
+    content - not an error status. Asking the same model again earns the same
+    answer, so callers must not retry it. Subclasses KeyError because that is
+    what an empty response raised before, so existing handlers still catch it.
+    https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback
+    """
+
+    def __init__(
+        self,
+        model: str,
+        category: str | None,
+        explanation: str | None,
+        usage: dict | None = None,
+    ):
+        self.model = model
+        self.category = category
+        self.explanation = explanation
+        # Some refusal categories are billed; the caller prices this.
+        self.usage = usage or {}
+        detail = f" ({category})" if category else ""
+        why = f": {explanation}" if explanation else ""
+        super().__init__(
+            f"Claude model '{model}' declined the request{detail}{why} "
+            "Retrying the same model will not help; use a different model for this step."
+        )
+
+    # Categories billed even when nothing was generated, per the refusals
+    # page (as of 2026-09; Anthropic says the list may change).
+    _BILLED_CATEGORIES = frozenset({"bio", "frontier_llm", "reasoning_extraction"})
+
+    @property
+    def billed(self) -> bool:
+        """Whether this refusal is charged: a billed category, or partial output."""
+        return self.category in self._BILLED_CATEGORIES or bool(
+            self.usage.get("output_tokens")
+        )
+
+    def __str__(self) -> str:  # KeyError would repr() the message
+        return str(self.args[0])
+
+
 def claude_response_text(data: dict) -> str:
     """Join the text blocks of a Messages API response.
 
     Models with adaptive thinking on by default (Sonnet 5, Opus 5 and later)
     put a ``thinking`` block first, so ``content[0]["text"]`` raises KeyError.
+    A classifier refusal raises :class:`ClaudeRefusal`; any partial text that
+    came with it is incomplete and is discarded.
     """
+    if data.get("stop_reason") == "refusal":
+        details = data.get("stop_details") or {}
+        raise ClaudeRefusal(
+            str(data.get("model") or "claude"),
+            details.get("category"),
+            details.get("explanation"),
+            data.get("usage"),
+        )
     texts = [
         block.get("text", "")
         for block in data["content"] or []
