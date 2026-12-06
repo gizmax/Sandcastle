@@ -262,7 +262,7 @@ class TestMCPServerHelpers:
         assert "error" in parsed
 
     def test_create_mcp_server_returns_server(self):
-        """create_mcp_server returns a FastMCP server instance."""
+        """create_mcp_server returns an MCPServer instance."""
         from sandcastle.mcp_server import create_mcp_server
         server = create_mcp_server()
         assert server is not None

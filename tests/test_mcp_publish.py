@@ -210,7 +210,7 @@ class TestMcpServerRegistersWorkflows:
 
     def test_workflow_tool_uses_authenticated_client(self, workflows_dir):
         """Published tools use the same authenticated client path as run_workflow."""
-        from mcp.server.fastmcp import FastMCP
+        from mcp.server.mcpserver import MCPServer
 
         from sandcastle.mcp_server import (
             _register_workflow_tool,
@@ -218,7 +218,7 @@ class TestMcpServerRegistersWorkflows:
             discover_publishable_workflows,
         )
 
-        mcp = FastMCP("test-publish")
+        mcp = MCPServer("test-publish")
         wf_meta = next(
             w for w in discover_publishable_workflows()
             if w["name"] == "mcp-publish-demo"
@@ -239,13 +239,10 @@ class TestMcpServerRegistersWorkflows:
                 timeout=10,
             ))
 
-        # FastMCP returns either content blocks or a (blocks, structured) tuple.
-        if isinstance(result, tuple):
-            blocks = result[0]
-        else:
-            blocks = result
+        # MCPServer.call_tool returns a CallToolResult.
+        assert not result.is_error
         text_payload = None
-        for block in blocks:
+        for block in result.content:
             text = getattr(block, "text", None)
             if text:
                 text_payload = text

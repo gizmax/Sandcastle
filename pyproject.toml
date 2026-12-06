@@ -73,9 +73,7 @@ docker = [
     "aiodocker>=0.22",
 ]
 mcp = [
-    # Capped below 2.0: mcp 2.x removed mcp.server.fastmcp (replaced by
-    # mcp.server.mcpserver), which src/sandcastle/mcp_server.py imports.
-    "mcp>=1.24,<2",
+    "mcp>=2.3",
 ]
 security = [
     "cryptography>=43.0",
@@ -111,7 +109,7 @@ dev = [
     "hypothesis>=6.0",
     "ruff>=0.8",
     "aiodocker>=0.22",
-    "mcp>=1.24,<2",  # cap: see the mcp extra above
+    "mcp>=2.3",
     "sentry-sdk>=3.0",
     "cryptography>=43.0",
 ]

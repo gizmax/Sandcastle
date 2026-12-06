@@ -25,7 +25,7 @@ client. The 6th primitive (Elicitation) was added in MCP spec revision
   - roots         - sandcastle://roots exposes workflow source dirs
   - elicitation   - request_workflow_input asks the client for missing
                     input fields when a workflow needs them mid-run
-                    (uses ctx.session.elicit per MCP rev 2025-11-25)
+                    (uses ctx.session.elicit_form per MCP rev 2025-11-25)
 
 Discovery metadata is available through the sandcastle://manifest resource.
 """
@@ -38,9 +38,18 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.mcpserver import (
+    Context,
+    Elicit,
+    ElicitationResult,
+    MCPServer,
+    Resolve,
+    Sample,
+)
+from mcp.types import SamplingMessage, TextContent
+from pydantic import BaseModel, Field, create_model
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -448,17 +457,124 @@ def _manifest_payload() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Sampling + elicitation requests (MCP resolvers)
+# ---------------------------------------------------------------------------
+#
+# The sampling and elicitation tools ask the client through MCPServer
+# resolvers instead of calling ctx.session directly. The SDK then picks the
+# transport the negotiated protocol needs: a mid-call server-to-client request
+# for clients on spec <= 2025-11-25, or an input-required round trip for
+# clients on 2026-07-28+, whose connections have no back-channel. A resolver
+# that finds invalid arguments, or a client that did not declare the
+# capability, asks nothing (returns None) and the tool body reports the error
+# as a JSON result, as it did before the SDK grew resolvers.
+
+_ELICIT_FIELD_TYPES: dict[str, type] = {
+    "string": str,
+    "number": float,
+    "integer": int,
+    "boolean": bool,
+}
+
+
+def _client_supports(ctx: Context | None, capability: str) -> bool:
+    """True when the connected client declared ``capability`` (sampling/elicitation)."""
+    if ctx is None:
+        return False
+    try:
+        caps = ctx.client_capabilities
+    except Exception:
+        return False
+    return caps is not None and getattr(caps, capability, None) is not None
+
+
+def _sampling_args_error(prompt: str, max_tokens: int) -> ValueError | None:
+    """Validate request_llm_completion arguments; return the error or None."""
+    if not prompt or not prompt.strip():
+        return ValueError("prompt must not be empty")
+    if len(prompt) > _MAX_PARAM_LENGTH:
+        return ValueError(f"prompt exceeds {_MAX_PARAM_LENGTH} characters")
+    if not isinstance(max_tokens, int) or max_tokens < 1 or max_tokens > 4096:
+        return ValueError("max_tokens must be 1-4096")
+    return None
+
+
+def _sampling_request(
+    ctx: Context, prompt: str, max_tokens: int = 512,
+) -> Sample | None:
+    """Resolver: ask the client's LLM to complete ``prompt``."""
+    if _sampling_args_error(prompt, max_tokens) is not None:
+        return None
+    if not _client_supports(ctx, "sampling"):
+        return None
+    return Sample(
+        [SamplingMessage(role="user", content=TextContent(type="text", text=prompt))],
+        max_tokens=max_tokens,
+    )
+
+
+def _elicitation_args_error(
+    prompt: str, field_name: str, field_type: str,
+) -> ValueError | None:
+    """Validate request_workflow_input arguments; return the error or None."""
+    if not prompt or not prompt.strip():
+        return ValueError("prompt must not be empty")
+    if len(prompt) > _MAX_PARAM_LENGTH:
+        return ValueError(f"prompt exceeds {_MAX_PARAM_LENGTH} characters")
+    if not field_name or not _SAFE_ID_RE.match(field_name):
+        return ValueError("field_name must be alphanumeric, dot, hyphen, underscore")
+    if field_type not in _ELICIT_FIELD_TYPES:
+        return ValueError("field_type must be string | number | integer | boolean")
+    return None
+
+
+def _elicitation_schema(
+    prompt: str, field_name: str, field_type: str, required: bool,
+) -> type[BaseModel]:
+    """Build the one-field form the client renders for request_workflow_input.
+
+    The field is declared under a fixed Python name with ``field_name`` as its
+    alias, because a workflow field may contain '.' or '-'.
+    """
+    field_kwargs: dict[str, Any] = {"alias": field_name, "description": prompt}
+    if not required:
+        field_kwargs["default"] = None
+    return create_model(
+        "WorkflowInput",
+        value=(_ELICIT_FIELD_TYPES[field_type], Field(**field_kwargs)),
+    )
+
+
+def _elicitation_request(
+    ctx: Context,
+    prompt: str,
+    field_name: str,
+    field_type: str = "string",
+    required: bool = True,
+) -> Elicit[Any] | None:
+    """Resolver: ask the user for one typed workflow input field."""
+    if _elicitation_args_error(prompt, field_name, field_type) is not None:
+        return None
+    if not _client_supports(ctx, "elicitation"):
+        return None
+    return Elicit(prompt, _elicitation_schema(prompt, field_name, field_type, required))
+
+
+# ---------------------------------------------------------------------------
 # MCP Server factory
 # ---------------------------------------------------------------------------
 
 
-def create_mcp_server() -> FastMCP:
+def create_mcp_server() -> MCPServer:
     """Create and configure the Sandcastle MCP server.
 
-    Returns a FastMCP instance with all tools and resources registered.
+    Returns an MCPServer instance with all tools and resources registered.
     """
-    mcp = FastMCP(
+    from sandcastle import __version__
+
+    mcp = MCPServer(
         "Sandcastle",
+        version=__version__,
         instructions=(
             "Sandcastle workflow orchestrator. Use these tools to run workflows, "
             "check run status, manage schedules, and browse available workflows."
@@ -768,6 +884,7 @@ def create_mcp_server() -> FastMCP:
         prompt: str,
         max_tokens: int = 512,
         ctx: Context | None = None,
+        completion: Annotated[Any, Resolve(_sampling_request)] = None,
     ) -> str:
         """Ask the connected MCP client to run an LLM completion on our behalf.
 
@@ -776,39 +893,25 @@ def create_mcp_server() -> FastMCP:
         relay back to the caller. Useful when a Sandcastle workflow wants
         to delegate a quick reasoning step to the user-facing model.
         """
-        if not prompt or not prompt.strip():
-            return _error_result(ValueError("prompt must not be empty"))
-        if len(prompt) > _MAX_PARAM_LENGTH:
-            return _error_result(
-                ValueError(f"prompt exceeds {_MAX_PARAM_LENGTH} characters"),
-            )
-        if not isinstance(max_tokens, int) or max_tokens < 1 or max_tokens > 4096:
-            return _error_result(ValueError("max_tokens must be 1-4096"))
+        error = _sampling_args_error(prompt, max_tokens)
+        if error is not None:
+            return _error_result(error)
         if ctx is None:
             return _error_result(
                 RuntimeError("sampling requires an active MCP session"),
             )
-        try:
-            # Lazy import - mcp.types is part of the optional 'mcp' package.
-            from mcp.types import SamplingMessage, TextContent
-
-            response = await ctx.session.create_message(
-                messages=[
-                    SamplingMessage(
-                        role="user",
-                        content=TextContent(type="text", text=prompt),
-                    ),
-                ],
-                max_tokens=max_tokens,
+        if completion is None or not _client_supports(ctx, "sampling"):
+            return _error_result(
+                RuntimeError("Connected MCP client does not support sampling"),
             )
+        try:
             text = ""
-            if getattr(response, "content", None) is not None:
-                content = response.content
+            if getattr(completion, "content", None) is not None:
+                content = completion.content
                 text = getattr(content, "text", "") or str(content)
             return _json_result({
-                "model": getattr(response, "model", ""),
-                "stop_reason": getattr(response, "stopReason", None)
-                or getattr(response, "stop_reason", None),
+                "model": getattr(completion, "model", ""),
+                "stop_reason": getattr(completion, "stop_reason", None),
                 "text": text,
             })
         except Exception as exc:
@@ -825,6 +928,7 @@ def create_mcp_server() -> FastMCP:
         field_type: str = "string",
         required: bool = True,
         ctx: Context | None = None,
+        answer: Annotated[ElicitationResult[Any], Resolve(_elicitation_request)] = None,
     ) -> str:
         """Ask the MCP client to elicit a missing input value from the user.
 
@@ -842,56 +946,27 @@ def create_mcp_server() -> FastMCP:
             required: Whether the field must be answered (clients that
                 support cancellation honour this).
         """
-        if not prompt or not prompt.strip():
-            return _error_result(ValueError("prompt must not be empty"))
-        if len(prompt) > _MAX_PARAM_LENGTH:
-            return _error_result(
-                ValueError(f"prompt exceeds {_MAX_PARAM_LENGTH} characters"),
-            )
-        if not field_name or not _SAFE_ID_RE.match(field_name):
-            return _error_result(
-                ValueError("field_name must be alphanumeric, dot, hyphen, underscore"),
-            )
-        if field_type not in ("string", "number", "integer", "boolean"):
-            return _error_result(
-                ValueError("field_type must be string | number | integer | boolean"),
-            )
+        error = _elicitation_args_error(prompt, field_name, field_type)
+        if error is not None:
+            return _error_result(error)
         if ctx is None:
             return _error_result(
                 RuntimeError("elicitation requires an active MCP session"),
             )
-
-        schema: dict[str, Any] = {
-            "type": "object",
-            "properties": {
-                field_name: {"type": field_type, "description": prompt},
-            },
-        }
-        if required:
-            schema["required"] = [field_name]
-
+        # A resolver that asks nothing still yields an (empty) accepted
+        # outcome here, so test the capability itself, not just ``answer``.
+        if answer is None or not _client_supports(ctx, "elicitation"):
+            return _error_result(
+                RuntimeError(
+                    "Connected MCP client does not implement elicitation "
+                    "(spec rev 2025-11-25 required)"
+                ),
+            )
         try:
-            # Lazy import - mcp.types receives the elicitation types
-            # in mcp>=1.23. Older clients will return an error which we
-            # surface to the caller.
-            session = ctx.session
-            elicit_fn = getattr(session, "elicit", None) or getattr(
-                session, "create_elicitation", None,
-            )
-            if elicit_fn is None:
-                return _error_result(
-                    RuntimeError(
-                        "Connected MCP client does not implement elicitation "
-                        "(spec rev 2025-11-25 required)"
-                    ),
-                )
-            response = await elicit_fn(
-                message=prompt,
-                requestedSchema=schema,
-            )
-            action = getattr(response, "action", None) or "accept"
-            content = getattr(response, "content", None) or {}
-            value = content.get(field_name) if isinstance(content, dict) else None
+            action = getattr(answer, "action", None) or "accept"
+            data = getattr(answer, "data", None)
+            content = data.model_dump(by_alias=True) if data is not None else {}
+            value = content.get(field_name)
             return _json_result({
                 "action": action,
                 "field_name": field_name,
@@ -914,7 +989,7 @@ def create_mcp_server() -> FastMCP:
     return mcp
 
 
-def _register_workflow_tool(mcp: FastMCP, wf_meta: dict[str, Any]) -> None:
+def _register_workflow_tool(mcp: MCPServer, wf_meta: dict[str, Any]) -> None:
     """Register a workflow as an MCP tool that calls the authenticated API."""
     workflow_name = wf_meta["name"]
     tool_name = wf_meta["tool_name"]

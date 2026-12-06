@@ -50,13 +50,13 @@ class TestMcpImport:
     def test_module_imports(self):
         import sandcastle.mcp_server  # noqa: F401
 
-    def test_create_mcp_server_returns_fastmcp(self):
-        from mcp.server.fastmcp import FastMCP
+    def test_create_mcp_server_returns_mcpserver(self):
+        from mcp.server.mcpserver import MCPServer
 
         from sandcastle.mcp_server import create_mcp_server
 
         server = create_mcp_server()
-        assert isinstance(server, FastMCP)
+        assert isinstance(server, MCPServer)
 
     def test_main_function_exists(self):
         from sandcastle.mcp_server import main
@@ -459,3 +459,149 @@ class TestMcpToolRegistration:
         server = create_mcp_server()
         resources = list(server._resource_manager.list_resources())
         assert len(resources) >= 5
+
+
+# ---------------------------------------------------------------------------
+# TestClientRoundTrips - sampling + elicitation over a real MCP client
+# ---------------------------------------------------------------------------
+#
+# These drive the server through the SDK's in-process client, so the
+# sampling/elicitation requests really travel to a client callback. "legacy"
+# negotiates spec 2025-11-25 (mid-call server-to-client requests); "auto"
+# negotiates the current spec, whose calls carry no back-channel and use
+# input-required round trips instead. Both must give the same answers.
+
+
+def _tool_json(result) -> dict:
+    assert not result.is_error
+    return json.loads(result.content[0].text)
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+class TestClientRoundTrips:
+    async def test_sampling_relays_the_client_completion(self, mode):
+        from mcp import Client, types
+
+        from sandcastle.mcp_server import create_mcp_server
+
+        seen = {}
+
+        async def sampling(ctx, params):
+            seen["prompt"] = params.messages[0].content.text
+            seen["max_tokens"] = params.max_tokens
+            return types.CreateMessageResult(
+                role="assistant",
+                content=types.TextContent(type="text", text="four"),
+                model="client-model",
+                stop_reason="endTurn",
+            )
+
+        async with Client(create_mcp_server(), mode=mode, sampling_callback=sampling) as c:
+            result = await c.call_tool(
+                "request_llm_completion", {"prompt": "2+2?", "max_tokens": 16},
+            )
+        assert _tool_json(result) == {
+            "model": "client-model", "stop_reason": "endTurn", "text": "four",
+        }
+        assert seen == {"prompt": "2+2?", "max_tokens": 16}
+
+    async def test_sampling_without_client_support_is_a_json_error(self, mode):
+        from mcp import Client
+
+        from sandcastle.mcp_server import create_mcp_server
+
+        async with Client(create_mcp_server(), mode=mode) as c:
+            result = await c.call_tool("request_llm_completion", {"prompt": "hi"})
+        payload = _tool_json(result)
+        assert payload["error"] is True
+        assert "does not support sampling" in payload["message"]
+
+    async def test_sampling_validates_before_asking(self, mode):
+        from mcp import Client
+
+        from sandcastle.mcp_server import create_mcp_server
+
+        async def sampling(ctx, params):  # pragma: no cover - must not run
+            raise AssertionError("client was asked despite invalid arguments")
+
+        async with Client(create_mcp_server(), mode=mode, sampling_callback=sampling) as c:
+            result = await c.call_tool(
+                "request_llm_completion", {"prompt": "hi", "max_tokens": 0},
+            )
+        payload = _tool_json(result)
+        assert payload["error"] is True
+        assert "max_tokens" in payload["message"]
+
+    async def test_elicitation_returns_the_typed_answer(self, mode):
+        from mcp import Client, types
+
+        from sandcastle.mcp_server import create_mcp_server
+
+        seen = {}
+
+        async def elicit(ctx, params):
+            seen["message"] = params.message
+            seen["schema"] = params.requested_schema
+            return types.ElicitResult(action="accept", content={"max-retries": 3})
+
+        async with Client(create_mcp_server(), mode=mode, elicitation_callback=elicit) as c:
+            result = await c.call_tool("request_workflow_input", {
+                "prompt": "How many retries?",
+                "field_name": "max-retries",
+                "field_type": "integer",
+            })
+        assert _tool_json(result) == {
+            "action": "accept", "field_name": "max-retries", "value": 3, "raw": None,
+        }
+        assert seen["message"] == "How many retries?"
+        prop = seen["schema"]["properties"]["max-retries"]
+        assert prop["type"] == "integer"
+        assert prop["description"] == "How many retries?"
+        assert seen["schema"]["required"] == ["max-retries"]
+
+    async def test_elicitation_optional_field_is_not_required(self, mode):
+        from mcp import Client, types
+
+        from sandcastle.mcp_server import create_mcp_server
+
+        seen = {}
+
+        async def elicit(ctx, params):
+            seen["schema"] = params.requested_schema
+            return types.ElicitResult(action="decline")
+
+        async with Client(create_mcp_server(), mode=mode, elicitation_callback=elicit) as c:
+            result = await c.call_tool("request_workflow_input", {
+                "prompt": "Company?", "field_name": "company", "required": False,
+            })
+        assert _tool_json(result) == {
+            "action": "decline", "field_name": "company", "value": None, "raw": "{}",
+        }
+        assert "required" not in seen["schema"]
+
+    async def test_elicitation_without_client_support_is_a_json_error(self, mode):
+        from mcp import Client
+
+        from sandcastle.mcp_server import create_mcp_server
+
+        async with Client(create_mcp_server(), mode=mode) as c:
+            result = await c.call_tool(
+                "request_workflow_input", {"prompt": "Company?", "field_name": "company"},
+            )
+        payload = _tool_json(result)
+        assert payload["error"] is True
+        assert "does not implement elicitation" in payload["message"]
+
+    async def test_resolved_parameters_are_not_tool_inputs(self, mode):
+        from mcp import Client
+
+        from sandcastle.mcp_server import create_mcp_server
+
+        async with Client(create_mcp_server(), mode=mode) as c:
+            tools = {t.name: t for t in (await c.list_tools()).tools}
+        assert set(tools["request_llm_completion"].input_schema["properties"]) == {
+            "prompt", "max_tokens",
+        }
+        assert set(tools["request_workflow_input"].input_schema["properties"]) == {
+            "prompt", "field_name", "field_type", "required",
+        }
