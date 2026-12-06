@@ -2219,12 +2219,22 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
     ),
     "websearch": ToolDefinition(
         name="websearch",
-        description="Keyless free web search + clean content extraction (DuckDuckGo + Jina Reader; optional TOOL_JINA_API_KEY upgrades quality)",
+        description=(
+            "Best-effort keyless web search + content extraction. Scrapes DuckDuckGo's"
+            " undocumented HTML results page through Jina Reader, so there is no API"
+            " contract: it fails with PAGE_SHAPE or RATE_LIMIT errors when the page"
+            " changes or the reader is throttled. Optional TOOL_JINA_API_KEY uses"
+            " s.jina.ai instead. The supported search connectors are tavily, exa and"
+            " firecrawl"
+        ),
         category="ai",
         functions=[
             ToolFunction(
                 name="search",
-                description="Keyless web search returning clean, LLM-ready content",
+                description=(
+                    "Keyless best-effort web search returning clean, LLM-ready content;"
+                    " raises an error (never an empty list) when the scrape fails"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
