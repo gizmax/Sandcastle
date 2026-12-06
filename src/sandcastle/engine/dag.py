@@ -555,8 +555,8 @@ class ParseConfig:
     output: str = "markdown"  # text, markdown, json
     pages: str | None = None  # "1-5,10-20" or None for all
     ocr: bool = False
-    ocr_engine: str = "auto"  # "auto" | "pymupdf" | "chandra" | "glm-ocr"
-    languages: list[str] | None = None  # e.g. ["cs", "en"] for Chandra OCR
+    ocr_engine: str = "auto"  # "auto" | "pymupdf" | "paddleocr-vl" | "chandra" | "glm-ocr"
+    languages: list[str] | None = None  # e.g. ["cs", "en"]; recorded, no engine uses it
 
 
 @dataclass
@@ -2308,10 +2308,10 @@ def validate(workflow: WorkflowDefinition) -> list[str]:
                     f"Parse step '{step.id}' has invalid output format '{cfg.output}'. "
                     "Must be 'text', 'markdown', or 'json'"
                 )
-            if cfg.ocr_engine not in ("auto", "pymupdf", "chandra", "glm-ocr"):
+            if cfg.ocr_engine not in ("auto", "pymupdf", "paddleocr-vl", "chandra", "glm-ocr"):
                 errors.append(
                     f"Parse step '{step.id}' has invalid ocr_engine '{cfg.ocr_engine}'. "
-                    "Must be 'auto', 'pymupdf', 'chandra', or 'glm-ocr'"
+                    "Must be 'auto', 'pymupdf', 'paddleocr-vl', 'chandra', or 'glm-ocr'"
                 )
             # Warn when no file reference is provided (prompt is the NON_PROMPT placeholder)
             has_file_ref = (

@@ -9,8 +9,12 @@ Install: pip install sandcastle-ai[parse]
 from __future__ import annotations
 
 import csv
+import html
+import importlib.util
 import logging
 import os
+import re
+import threading
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
@@ -41,9 +45,11 @@ def parse_document(
         path: File path to parse
         output_format: "text", "markdown", or "json"
         pages: Page range string like "1-5,10" or None for all
-        ocr: Enable OCR for scanned documents (requires tesseract)
-        ocr_engine: "auto" | "pymupdf" | "chandra" | "glm-ocr" - OCR engine selection
-        languages: Language hints for Chandra OCR (e.g. ["cs", "en"])
+        ocr: Force OCR even when the PDF has a text layer
+        ocr_engine: "auto" | "pymupdf" | "paddleocr-vl" | "chandra" | "glm-ocr".
+            "auto" uses pymupdf and falls back to OCR (OCR_BACKEND first) when a
+            PDF has no text layer or ``ocr`` is true.
+        languages: Recorded in metadata; none of the OCR engines takes a language hint
 
     Returns:
         ParseResult with extracted text and metadata
@@ -89,35 +95,483 @@ def _parse_pdf_dispatch(
     languages: list[str] | None,
 ) -> ParseResult:
     """Route PDF parsing to the appropriate engine based on ocr_engine setting."""
-    if ocr_engine == "chandra":
+    if ocr_engine == "paddleocr-vl":
+        return _parse_with_paddleocr_vl(str(path), output_format, pages, languages)
+    elif ocr_engine == "chandra":
         return _parse_with_chandra(str(path), output_format, pages, languages)
     elif ocr_engine == "glm-ocr":
         return _parse_with_glm_ocr(str(path), output_format, pages)
     elif ocr_engine == "pymupdf":
         return _parse_pdf(path, output_format, pages, ocr)
     else:
-        # auto: try pymupdf first, then glm-ocr if available, then chandra
+        # auto: pymupdf first; OCR when it found (almost) no text, or when the step
+        # forces it with `ocr: true`. OCR order: the configured OCR_BACKEND, then
+        # GLM-OCR if Ollama serves it, then Chandra if the user installed it.
         result = _parse_pdf(path, output_format, pages, ocr)
         avg_chars = len(result.text) / max(result.pages, 1) if result.text else 0
-        if avg_chars < 50:
+        if avg_chars < 50 or ocr:
             logger.info(
-                "pymupdf extracted <50 chars/page from %s, trying OCR fallback",
+                "%s for %s, trying OCR",
+                "ocr: true" if ocr else "pymupdf extracted <50 chars/page",
                 path.name,
             )
-            # Try GLM-OCR first (local, free, high accuracy)
-            if _is_glm_ocr_available():
+            for name in _auto_ocr_chain():
                 try:
-                    return _parse_with_glm_ocr(str(path), output_format, pages)
+                    if name == "glm-ocr":
+                        if not _is_glm_ocr_available():
+                            continue
+                        return _parse_with_glm_ocr(str(path), output_format, pages)
+                    if name == "chandra":
+                        return _parse_with_chandra(str(path), output_format, pages, languages)
+                    if name == "paddleocr-vl":
+                        if not get_ocr_backend(name).is_available():
+                            continue
+                        return _parse_with_paddleocr_vl(str(path), output_format, pages, languages)
+                except ImportError:
+                    logger.debug("OCR engine %s is not installed, skipping", name)
                 except Exception as exc:
-                    logger.warning("GLM-OCR fallback failed: %s", exc)
-            # Fall back to Chandra OCR
-            try:
-                return _parse_with_chandra(str(path), output_format, pages, languages)
-            except ImportError:
-                logger.debug("chandra-ocr not installed, keeping pymupdf result")
-            except Exception as exc:
-                logger.warning("Chandra OCR fallback failed: %s", exc)
+                    logger.warning("OCR engine %s failed on %s: %s", name, path.name, exc)
         return result
+
+
+# ---------------------------------------------------------------------------
+# OCR backends
+#
+# Every OCR engine sits behind the same small interface: it receives rendered
+# page images and returns one OCRPage (Markdown + optional layout blocks) per
+# page. Rendering, page selection and output formatting are shared, so an
+# engine is purely a configuration choice (OCR_BACKEND, or ocr_engine per step).
+# Engines are optional installs and are imported lazily; a missing engine
+# raises OCREngineUnavailableError with the exact install command.
+# ---------------------------------------------------------------------------
+
+#: Values accepted for a parse step's ``ocr_engine``.
+OCR_ENGINES = ("auto", "pymupdf", "paddleocr-vl", "chandra", "glm-ocr")
+#: Values accepted for the ``OCR_BACKEND`` setting ("none" disables OCR in auto mode).
+OCR_BACKENDS = ("paddleocr-vl", "chandra", "glm-ocr", "none")
+#: OpenAI-compatible server flavours the PaddleOCR pipeline client can talk to
+#: (paddleocr 3.8 ``vl_rec_backend`` values other than ``native``).
+PADDLEOCR_VL_SERVER_BACKENDS = (
+    "vllm-server",
+    "sglang-server",
+    "fastdeploy-server",
+    "mlx-vlm-server",
+    "llama-cpp-server",
+)
+PADDLEOCR_VL_PIPELINE_VERSION = "v1.8"
+PADDLEOCR_VL_MODEL = "PaddleOCR-VL-1.8"  # cache directory name of the VL recognizer
+PADDLEOCR_VL_LAYOUT_MODEL = "PP-DocLayoutV4"  # cache directory name of the layout model
+PADDLEOCR_VL_SERVED_MODEL = "PaddleOCR-VL-1.8-0.9B"  # --served-model-name in the docs
+OCR_RENDER_DPI = 200
+# Layout labels left out of the Markdown. PaddleX's v1.8 default also drops
+# header, footer, footnote and aside_text blocks, which in business documents
+# carry the letterhead (sender), bank details and registration numbers; keep
+# those and drop only page numbers and header/footer logos.
+PADDLEOCR_VL_MARKDOWN_IGNORE = ["number", "header_image", "footer_image"]
+
+_PADDLE_INSTALL_HINT = (
+    'pip install "paddleocr[doc-parser]>=3.8,<3.9" "paddlepaddle>=3.3.1" '
+    "(Python 3.12 or 3.13 on Linux x86_64 or macOS arm64; for an NVIDIA GPU install "
+    "paddlepaddle-gpu from PaddlePaddle's package index instead of paddlepaddle). "
+    "The engine is not part of the sandcastle-ai[ocr] extra because paddlex pins "
+    "PyYAML==6.0.2 and numpy<2.4 - install it into the same environment yourself."
+)
+_CHANDRA_INSTALL_HINT = 'pip install "chandra-ocr[hf]>=0.3,<0.4"'
+_CHANDRA_LICENCE_NOTICE = (
+    "Chandra OCR 2 weights are licensed under a modified OpenRAIL-M licence that "
+    "forbids use by organisations with more than USD 2M revenue or funding and by "
+    "competitors of Datalab unless you hold a commercial licence from Datalab. "
+    "Check that your use is covered before processing documents with it."
+)
+
+
+class OCREngineUnavailableError(ImportError):
+    """An OCR engine's optional packages are not installed.
+
+    Subclasses ImportError so callers that already handle a missing optional
+    dependency keep working; the message always carries the install command.
+    """
+
+
+@dataclass
+class OCRPage:
+    """OCR output for one page: Markdown plus layout blocks when the engine has them."""
+
+    markdown: str
+    blocks: list[dict] = field(default_factory=list)
+
+
+class OCRBackend:
+    """Interface every OCR engine implements."""
+
+    name: str = ""
+    model: str = ""
+
+    def is_available(self) -> bool:
+        """True when the engine's packages are importable (no model load, no network)."""
+        raise NotImplementedError
+
+    def recognize(self, page_images: list[Path]) -> list[OCRPage]:
+        """OCR rendered page images, one OCRPage per input image, in order."""
+        raise NotImplementedError
+
+    @property
+    def mode(self) -> str:
+        return "local"
+
+
+def _ocr_settings():
+    from sandcastle.config import settings
+
+    return settings
+
+
+_ENGINE_CACHE: dict[tuple, object] = {}
+_ENGINE_CACHE_LOCK = threading.Lock()
+
+
+def _cached_engine(key: tuple, factory):
+    """Build an engine object once per process and configuration (model loads are slow)."""
+    with _ENGINE_CACHE_LOCK:
+        engine = _ENGINE_CACHE.get(key)
+        if engine is None:
+            engine = factory()
+            _ENGINE_CACHE[key] = engine
+        return engine
+
+
+def clear_ocr_engine_cache() -> None:
+    """Drop loaded OCR engines (frees model memory; mainly for tests)."""
+    with _ENGINE_CACHE_LOCK:
+        _ENGINE_CACHE.clear()
+
+
+class PaddleOCRVLBackend(OCRBackend):
+    """PaddleOCR-VL-1.8 through the published ``paddleocr`` pipeline (``PaddleOCRVL``).
+
+    The pipeline is a layout model (PP-DocLayoutV4) plus the 0.9B VL recognizer.
+    Local mode runs both in-process with PaddlePaddle. Server mode keeps layout
+    detection local and sends every layout block to an OpenAI-compatible server
+    that serves the recognizer (vLLM, SGLang, FastDeploy, mlx-vlm or llama.cpp),
+    which is the deployment PaddlePaddle documents for PaddleOCR-VL.
+    """
+
+    name = "paddleocr-vl"
+    model = PADDLEOCR_VL_MODEL
+
+    def __init__(
+        self,
+        *,
+        model_dir: str = "",
+        device: str = "",
+        server_url: str = "",
+        server_backend: str = "vllm-server",
+        server_model: str = PADDLEOCR_VL_SERVED_MODEL,
+        server_api_key: str = "",
+    ) -> None:
+        self.model_dir = model_dir
+        self.device = device
+        self.server_url = server_url
+        self.server_backend = server_backend
+        self.server_model = server_model
+        self.server_api_key = server_api_key
+
+    @property
+    def mode(self) -> str:
+        return "server" if self.server_url else "local"
+
+    def is_available(self) -> bool:
+        return importlib.util.find_spec("paddleocr") is not None
+
+    def pipeline_kwargs(self) -> dict:
+        """Keyword arguments for ``paddleocr.PaddleOCRVL`` (documented 3.8 API)."""
+        kwargs: dict = {
+            "pipeline_version": PADDLEOCR_VL_PIPELINE_VERSION,
+            "markdown_ignore_labels": list(PADDLEOCR_VL_MARKDOWN_IGNORE),
+        }
+        if self.model_dir:
+            root = Path(self.model_dir).expanduser()
+            layout_dir = root / PADDLEOCR_VL_LAYOUT_MODEL
+            vl_dir = root / PADDLEOCR_VL_MODEL
+            needed = [layout_dir] if self.server_url else [layout_dir, vl_dir]
+            missing = [str(d) for d in needed if not d.is_dir()]
+            if missing:
+                raise FileNotFoundError(
+                    f"OCR_MODEL_DIR={self.model_dir} is missing {', '.join(missing)}. "
+                    f"Copy the {PADDLEOCR_VL_LAYOUT_MODEL} and {PADDLEOCR_VL_MODEL} folders "
+                    "from ~/.paddlex/official_models on a machine that has run OCR once."
+                )
+            kwargs["layout_detection_model_dir"] = str(layout_dir)
+            if not self.server_url:
+                kwargs["vl_rec_model_dir"] = str(vl_dir)
+        if self.server_url:
+            if self.server_backend not in PADDLEOCR_VL_SERVER_BACKENDS:
+                raise ValueError(
+                    f"OCR_SERVER_BACKEND '{self.server_backend}' is not one of "
+                    f"{', '.join(PADDLEOCR_VL_SERVER_BACKENDS)}"
+                )
+            kwargs["vl_rec_backend"] = self.server_backend
+            kwargs["vl_rec_server_url"] = self.server_url
+            kwargs["vl_rec_api_model_name"] = self.server_model
+            if self.server_api_key:
+                kwargs["vl_rec_api_key"] = self.server_api_key
+        if self.device:
+            kwargs["device"] = self.device
+        return kwargs
+
+    def _pipeline(self):
+        kwargs = self.pipeline_kwargs()
+        key = (self.name, tuple(sorted((k, str(v)) for k, v in kwargs.items())))
+
+        def build():
+            # Models already on disk must never trigger network traffic: skip
+            # PaddleX's connectivity probe of its model hosters (it only matters
+            # when a model still has to be downloaded, and then the download
+            # itself reports a network error).
+            os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+            try:
+                from paddleocr import PaddleOCRVL
+            except ImportError as exc:
+                raise OCREngineUnavailableError(
+                    f"The paddleocr-vl OCR engine is not installed ({exc}). "
+                    f"Install it with: {_PADDLE_INSTALL_HINT}"
+                ) from exc
+            return {"pipeline": PaddleOCRVL(**kwargs), "lock": threading.Lock()}
+
+        return _cached_engine(key, build)
+
+    def recognize(self, page_images: list[Path]) -> list[OCRPage]:
+        engine = self._pipeline()
+        pages: list[OCRPage] = []
+        # One document at a time per loaded pipeline: PaddleX pipelines are not
+        # documented as thread-safe, and a parallel second page would only
+        # compete for the same CPU/GPU.
+        with engine["lock"]:
+            for image in page_images:
+                for res in engine["pipeline"].predict(str(image)):
+                    pages.append(_paddle_result_to_page(res))
+        return pages
+
+
+def _paddle_result_to_page(res) -> OCRPage:
+    """Convert one PaddleOCRVL result object (paddleocr 3.8) to an OCRPage."""
+    markdown = ""
+    md = getattr(res, "markdown", None)
+    if isinstance(md, dict):
+        markdown = md.get("markdown_texts") or ""
+    elif isinstance(md, str):
+        markdown = md
+    blocks: list[dict] = []
+    data = getattr(res, "json", None)
+    if isinstance(data, dict):
+        data = data.get("res", data)
+        for block in data.get("parsing_res_list", None) or []:
+            if not isinstance(block, dict):
+                continue
+            blocks.append({
+                "label": block.get("block_label"),
+                "bbox": block.get("block_bbox"),
+                "order": block.get("block_order"),
+                "content": block.get("block_content"),
+            })
+    return OCRPage(markdown=markdown, blocks=blocks)
+
+
+class ChandraBackend(OCRBackend):
+    """Datalab Chandra through the published ``chandra-ocr`` package (0.3.x API).
+
+    Optional, never the default: the weights' licence restricts commercial use
+    (see _CHANDRA_LICENCE_NOTICE). Local mode loads the model with the package's
+    ``hf`` method (CUDA, Apple MPS or CPU); server mode uses its ``vllm`` method
+    against a vLLM server started with Datalab's ``chandra_vllm``.
+    """
+
+    name = "chandra"
+    model = "datalab-to/chandra-ocr-2"
+
+    def __init__(self, *, server_url: str = "", server_model: str = "chandra",
+                 server_api_key: str = "") -> None:
+        self.server_url = server_url
+        self.server_model = server_model
+        self.server_api_key = server_api_key
+
+    @property
+    def mode(self) -> str:
+        return "server" if self.server_url else "local"
+
+    def is_available(self) -> bool:
+        return importlib.util.find_spec("chandra") is not None
+
+    def _manager(self):
+        method = "vllm" if self.server_url else "hf"
+
+        def build():
+            try:
+                from chandra import InferenceManager
+            except ImportError as exc:
+                raise OCREngineUnavailableError(
+                    f"The chandra OCR engine is not installed ({exc}). "
+                    f"Install it with: {_CHANDRA_INSTALL_HINT}"
+                ) from exc
+            logger.warning(_CHANDRA_LICENCE_NOTICE)
+            try:
+                manager = InferenceManager(method=method)
+            except ImportError as exc:  # hf extra (torch/transformers) missing
+                raise OCREngineUnavailableError(
+                    f"The chandra OCR engine needs its hf extra ({exc}). "
+                    f"Install it with: {_CHANDRA_INSTALL_HINT}"
+                ) from exc
+            return {"manager": manager, "lock": threading.Lock()}
+
+        return _cached_engine((self.name, method), build)
+
+    def recognize(self, page_images: list[Path]) -> list[OCRPage]:
+        from chandra import BatchInputItem, load_image
+
+        engine = self._manager()
+        kwargs: dict = {}
+        if self.server_url:
+            kwargs = {
+                "vllm_api_base": self.server_url,
+                "vllm_model_name": self.server_model,
+                "vllm_api_key": self.server_api_key or "EMPTY",
+            }
+        pages: list[OCRPage] = []
+        with engine["lock"]:
+            for image in page_images:
+                batch = [BatchInputItem(image=load_image(str(image)), prompt_type="ocr_layout")]
+                for out in engine["manager"].generate(batch, **kwargs):
+                    if getattr(out, "error", False):
+                        raise RuntimeError(f"Chandra failed on page {len(pages) + 1}")
+                    blocks = [
+                        {"label": c.get("label"), "bbox": c.get("bbox"),
+                         "content": c.get("content")}
+                        for c in (out.chunks or []) if isinstance(c, dict)
+                    ]
+                    pages.append(OCRPage(markdown=out.markdown, blocks=blocks))
+        return pages
+
+
+def get_ocr_backend(name: str) -> OCRBackend:
+    """Build the OCR backend called ``name`` from settings (OCR_* env vars)."""
+    s = _ocr_settings()
+    if name == "paddleocr-vl":
+        return PaddleOCRVLBackend(
+            model_dir=s.ocr_model_dir,
+            device=s.ocr_device,
+            server_url=s.ocr_server_url,
+            server_backend=s.ocr_server_backend,
+            server_model=s.ocr_server_model or PADDLEOCR_VL_SERVED_MODEL,
+            server_api_key=s.ocr_server_api_key,
+        )
+    if name == "chandra":
+        return ChandraBackend(
+            server_url=s.ocr_server_url,
+            server_model=s.ocr_server_model or "chandra",
+            server_api_key=s.ocr_server_api_key,
+        )
+    raise ValueError(f"Unknown OCR backend '{name}'. Valid: paddleocr-vl, chandra")
+
+
+def _auto_ocr_chain() -> list[str]:
+    """OCR engines auto mode tries, in order, after pymupdf found no text."""
+    configured = _ocr_settings().ocr_backend
+    if configured == "none":
+        return []
+    chain = [configured]
+    for name in ("glm-ocr", "chandra"):
+        if name not in chain:
+            chain.append(name)
+    return chain
+
+
+def _markdown_to_text(markdown: str) -> str:
+    """Flatten OCR Markdown/HTML to plain text: tables become tab-separated rows."""
+
+    def table_rows(match) -> str:
+        rows = []
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", match.group(0), flags=re.S | re.I):
+            cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
+            rows.append("\t".join(re.sub(r"<[^>]+>", "", c).strip() for c in cells))
+        return "\n".join(rows)
+
+    text = re.sub(r"<table.*?</table>", table_rows, markdown, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = re.sub(r"^#{1,6}\s*", "", text, flags=re.M)
+    text = text.replace("**", "")
+    return html.unescape(text).strip()
+
+
+def _parse_with_ocr_backend(
+    backend: OCRBackend,
+    file_path: str,
+    output_format: str = "markdown",
+    pages: str | None = None,
+    languages: list[str] | None = None,
+) -> ParseResult:
+    """Render the selected PDF pages and OCR them with ``backend``."""
+    import json
+    import tempfile
+
+    if not backend.is_available():
+        hint = _PADDLE_INSTALL_HINT if backend.name == "paddleocr-vl" else _CHANDRA_INSTALL_HINT
+        raise OCREngineUnavailableError(
+            f"The {backend.name} OCR engine is not installed. Install it with: {hint}"
+        )
+    if languages:
+        logger.debug("OCR engine %s takes no language hint; ignoring %s", backend.name, languages)
+
+    p = Path(file_path)
+    page_images = _pdf_to_images(file_path, pages, dpi=OCR_RENDER_DPI)
+    with tempfile.TemporaryDirectory(prefix="sandcastle-ocr-") as tmp:
+        paths = []
+        for i, png in enumerate(page_images, 1):
+            img_path = Path(tmp) / f"page-{i:04d}.png"
+            img_path.write_bytes(png)
+            paths.append(img_path)
+        ocr_pages = backend.recognize(paths) if paths else []
+
+    if output_format == "json":
+        text = json.dumps(
+            {"pages": [
+                {"page": i, "markdown": pg.markdown, "blocks": pg.blocks}
+                for i, pg in enumerate(ocr_pages, 1)
+            ]},
+            ensure_ascii=False,
+            # engines may hand back numpy arrays/scalars for bboxes
+            default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o),
+        )
+    elif output_format == "text":
+        text = "\n\n".join(_markdown_to_text(pg.markdown) for pg in ocr_pages)
+    else:
+        text = "\n\n---\n\n".join(pg.markdown for pg in ocr_pages)
+
+    return ParseResult(
+        text=text,
+        format=output_format,
+        pages=len(ocr_pages),
+        metadata={
+            "filename": p.name,
+            "size_bytes": p.stat().st_size if p.exists() else 0,
+            "content_type": "application/pdf",
+            "parse_method": backend.name,
+            "model": backend.model,
+            "ocr_mode": backend.mode,
+            "languages": languages,
+        },
+    )
+
+
+def _parse_with_paddleocr_vl(
+    file_path: str,
+    output_format: str = "markdown",
+    pages: str | None = None,
+    languages: list[str] | None = None,
+) -> ParseResult:
+    """OCR a PDF with PaddleOCR-VL-1.8 (the default OCR engine)."""
+    return _parse_with_ocr_backend(
+        get_ocr_backend("paddleocr-vl"), file_path, output_format, pages, languages
+    )
 
 
 def _parse_with_chandra(
@@ -126,41 +580,9 @@ def _parse_with_chandra(
     pages: str | None = None,
     languages: list[str] | None = None,
 ) -> ParseResult:
-    """Parse a PDF/image document using Chandra OCR.
-
-    Chandra handles scanned PDFs, images, handwriting, and complex tables.
-    Install with: pip install sandcastle-ai[ocr]
-    """
-    try:
-        from chandra_ocr import ocr
-    except ImportError:
-        raise ImportError(
-            "chandra-ocr is required for Chandra OCR engine. "
-            "Install with: pip install sandcastle-ai[ocr]"
-        )
-
-    kwargs: dict = {"output_format": output_format}
-    if languages:
-        kwargs["languages"] = languages
-    if pages:
-        kwargs["pages"] = pages
-
-    result_text = ocr(file_path, **kwargs)
-    if not isinstance(result_text, str):
-        result_text = str(result_text)
-
-    p = Path(file_path)
-    return ParseResult(
-        text=result_text,
-        format=output_format,
-        pages=_count_pages_hint(file_path, pages),
-        metadata={
-            "filename": p.name,
-            "size_bytes": p.stat().st_size,
-            "content_type": "application/pdf",
-            "parse_method": "chandra",
-            "languages": languages,
-        },
+    """OCR a PDF with Datalab Chandra (optional engine, restrictive weights licence)."""
+    return _parse_with_ocr_backend(
+        get_ocr_backend("chandra"), file_path, output_format, pages, languages
     )
 
 
@@ -179,12 +601,13 @@ def _is_glm_ocr_available() -> bool:
     return False
 
 
-def _pdf_to_images(file_path: str, pages: str | None = None) -> list[bytes]:
+def _pdf_to_images(file_path: str, pages: str | None = None, dpi: int = 300) -> list[bytes]:
     """Convert PDF pages to PNG images using pymupdf.
 
     Args:
         file_path: Path to the PDF file
         pages: Optional page range string like "1-5,10"
+        dpi: Render resolution
 
     Returns:
         List of PNG image bytes, one per page
@@ -193,8 +616,8 @@ def _pdf_to_images(file_path: str, pages: str | None = None) -> list[bytes]:
         import pymupdf
     except ImportError:
         raise ImportError(
-            "pymupdf is required for PDF-to-image conversion (GLM-OCR). "
-            "Install with: pip install sandcastle-ai[parse]"
+            "pymupdf is required to render PDF pages for OCR. "
+            "Install with: pip install sandcastle-ai[ocr]"
         )
 
     doc = pymupdf.open(file_path)
@@ -205,7 +628,7 @@ def _pdf_to_images(file_path: str, pages: str | None = None) -> list[bytes]:
         if page_num >= len(doc):
             continue
         page = doc[page_num]
-        pix = page.get_pixmap(dpi=300)  # high resolution for OCR accuracy
+        pix = page.get_pixmap(dpi=dpi)
         images.append(pix.tobytes("png"))
 
     doc.close()

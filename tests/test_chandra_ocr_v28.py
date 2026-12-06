@@ -6,6 +6,7 @@ auto-mode fallback logic, and validation of the new fields.
 
 from __future__ import annotations
 
+import importlib.machinery
 import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -30,10 +31,48 @@ def _make_context(step_outputs=None, run_input=None) -> RunContext:
 
 
 def _make_chandra_module(return_text: str = "Chandra text") -> types.ModuleType:
-    """Create a fake chandra_ocr module with an ocr() function."""
-    mod = types.ModuleType("chandra_ocr")
-    mod.ocr = MagicMock(return_value=return_text)
+    """Create a fake ``chandra`` module with the published chandra-ocr 0.3 API.
+
+    The real package exposes InferenceManager(method="hf"|"vllm").generate(batch)
+    over BatchInputItem(image=..., prompt_type="ocr_layout"); it has no
+    ``chandra_ocr.ocr()`` function (the API these tests used to fake).
+    """
+    mod = types.ModuleType("chandra")
+    mod.__spec__ = importlib.machinery.ModuleSpec("chandra", None)
+
+    class BatchInputItem:
+        def __init__(self, image, prompt=None, prompt_type="ocr_layout"):
+            self.image, self.prompt, self.prompt_type = image, prompt, prompt_type
+
+    manager = MagicMock()
+    manager.generate.side_effect = lambda batch, **kw: [
+        types.SimpleNamespace(markdown=return_text, chunks=[], error=False) for _ in batch
+    ]
+    mod.BatchInputItem = BatchInputItem
+    mod.InferenceManager = MagicMock(return_value=manager)
+    mod.load_image = MagicMock(side_effect=lambda path, **kw: f"image:{Path(path).name}")
+    mod.manager = manager
     return mod
+
+
+def _make_pdf(path: Path, n_pages: int = 1) -> Path:
+    """A real (image-less, text-less) PDF so the OCR path can render its pages."""
+    pymupdf = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
+    for _ in range(n_pages):
+        doc.new_page()
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+@pytest.fixture(autouse=True)
+def _fresh_ocr_engines():
+    from sandcastle.engine.docparse import clear_ocr_engine_cache
+
+    clear_ocr_engine_cache()
+    yield
+    clear_ocr_engine_cache()
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +173,7 @@ steps:
 
 def test_validate_ocr_engine_valid_values():
     """validate() accepts all valid ocr_engine values without ocr_engine errors."""
-    for engine in ("auto", "pymupdf", "chandra"):
+    for engine in ("auto", "pymupdf", "paddleocr-vl", "chandra", "glm-ocr"):
         yaml = f"""
 name: test-engine-{engine}
 steps:
@@ -160,7 +199,7 @@ def test_parse_with_chandra_not_installed(tmp_path):
     f = tmp_path / "scan.pdf"
     f.write_bytes(b"%PDF-1.4")
 
-    with patch.dict("sys.modules", {"chandra_ocr": None}):
+    with patch.dict("sys.modules", {"chandra": None}):
         with pytest.raises(ImportError, match="chandra-ocr"):
             _parse_with_chandra(str(f))
 
@@ -172,44 +211,38 @@ def test_parse_with_chandra_not_installed(tmp_path):
 
 def test_parse_with_chandra_mock_success(tmp_path):
     """_parse_with_chandra returns ParseResult with chandra metadata when mocked."""
-    f = tmp_path / "scan.pdf"
-    f.write_bytes(b"%PDF-1.4")
+    f = _make_pdf(tmp_path / "scan.pdf")
 
     fake_mod = _make_chandra_module("# Extracted Title\n\nSome scanned text.")
 
-    import sys
-    sys.modules["chandra_ocr"] = fake_mod
-    try:
+    with patch.dict("sys.modules", {"chandra": fake_mod}):
         result = _parse_with_chandra(str(f), output_format="markdown", languages=["cs", "en"])
-    finally:
-        del sys.modules["chandra_ocr"]
 
     assert isinstance(result, ParseResult)
     assert "Extracted Title" in result.text
     assert result.format == "markdown"
     assert result.metadata["parse_method"] == "chandra"
     assert result.metadata["languages"] == ["cs", "en"]
-    fake_mod.ocr.assert_called_once()
+    fake_mod.InferenceManager.assert_called_once_with(method="hf")
+    fake_mod.manager.generate.assert_called_once()
 
 
 def test_parse_with_chandra_passes_kwargs(tmp_path):
-    """_parse_with_chandra passes output_format, languages and pages to chandra_ocr.ocr."""
-    f = tmp_path / "scan.pdf"
-    f.write_bytes(b"%PDF-1.4")
+    """_parse_with_chandra renders the requested pages and sends each as an ocr_layout item."""
+    f = _make_pdf(tmp_path / "scan.pdf", n_pages=4)
 
     fake_mod = _make_chandra_module("text content")
 
-    import sys
-    sys.modules["chandra_ocr"] = fake_mod
-    try:
-        _parse_with_chandra(str(f), output_format="text", pages="1-3", languages=["en"])
-    finally:
-        del sys.modules["chandra_ocr"]
+    with patch.dict("sys.modules", {"chandra": fake_mod}):
+        result = _parse_with_chandra(str(f), output_format="text", pages="1-3", languages=["en"])
 
-    call_kwargs = fake_mod.ocr.call_args
-    assert call_kwargs[1]["output_format"] == "text"
-    assert call_kwargs[1]["languages"] == ["en"]
-    assert call_kwargs[1]["pages"] == "1-3"
+    assert fake_mod.manager.generate.call_count == 3
+    batch = fake_mod.manager.generate.call_args[0][0]
+    assert batch[0].prompt_type == "ocr_layout"
+    assert batch[0].image == "image:page-0003.png"
+    assert result.pages == 3
+    assert result.format == "text"
+    assert result.metadata["languages"] == ["en"]
 
 
 # ---------------------------------------------------------------------------
@@ -250,14 +283,12 @@ def test_auto_mode_uses_pymupdf_when_text_present(tmp_path):
 
 def test_auto_mode_falls_back_to_chandra_on_empty(tmp_path):
     """Auto mode falls back to Chandra when pymupdf returns very little text."""
-    f = tmp_path / "scanned.pdf"
-    f.write_bytes(b"%PDF-1.4")
+    f = _make_pdf(tmp_path / "scanned.pdf")
 
     fake_chandra = _make_chandra_module("Chandra extracted this text from the scanned PDF.")
 
-    import sys
-    sys.modules["chandra_ocr"] = fake_chandra
-    try:
+    with patch.dict("sys.modules", {"chandra": fake_chandra, "paddleocr": None}), \
+         patch("sandcastle.engine.docparse._is_glm_ocr_available", return_value=False):
         with patch("sandcastle.engine.docparse._parse_pdf") as mock_parse_pdf:
             mock_parse_pdf.return_value = ParseResult(
                 text="",
@@ -266,8 +297,6 @@ def test_auto_mode_falls_back_to_chandra_on_empty(tmp_path):
                 metadata={"parse_method": "pymupdf", "filename": "scanned.pdf"},
             )
             result = parse_document(str(f), output_format="markdown", ocr_engine="auto")
-    finally:
-        del sys.modules["chandra_ocr"]
 
     assert result.metadata["parse_method"] == "chandra"
     assert "Chandra extracted" in result.text
@@ -372,7 +401,7 @@ async def test_execute_parse_step_chandra_import_error(tmp_path):
     )
     ctx = _make_context()
 
-    with patch.dict("sys.modules", {"chandra_ocr": None}):
+    with patch.dict("sys.modules", {"chandra": None}):
         result = await _execute_parse_step(step, ctx)
 
     assert result.status == "failed"
