@@ -1,6 +1,6 @@
-FROM node:22-slim
+FROM node:26-slim
 
-ARG CLAUDE_AGENT_SDK_VERSION=0.3.207
+ARG CLAUDE_AGENT_SDK_VERSION=0.3.337
 
 # Reuse the image's existing non-root `node` user (uid 1000) - creating a new
 # uid-1000 user fails because `node` already owns it. /home/user stays the
