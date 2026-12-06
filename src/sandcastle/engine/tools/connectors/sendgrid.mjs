@@ -69,19 +69,32 @@ export async function send_email(to, subject, html_content = "", text_content = 
   }
 }
 
+// Both listing paths return at most 50 contacts: GET /marketing/contacts is
+// "Get Sample Contacts" ("up to 50 of the most recent contacts"; "pagination
+// of the contacts has been deprecated", so page_size is not a parameter) and
+// search returns "only the first 50 contacts that meet the search criteria".
+// A full list needs the contacts export job, which this connector does not do.
+// https://www.twilio.com/docs/sendgrid/api-reference/contacts/get-sample-contacts
+// https://www.twilio.com/docs/sendgrid/api-reference/contacts/search-contacts
+export const MAX_CONTACTS = 50;
+
 export async function list_contacts(query = "", limit = 50) {
+  const max = Math.min(Math.max(parseInt(limit, 10) || MAX_CONTACTS, 1), MAX_CONTACTS);
   let data;
   if (query) {
     // Sanitize query to prevent SGQL injection - escape single quotes and backslashes
-    const sanitized = query.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/%/g, "\\%");
+    const esc = (v) => v.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/%/g, "\\%");
+    const sanitized = esc(query);
+    // "contact emails are stored in lower case", so the email term must be too.
+    const email = esc(query.toLowerCase());
     data = await api("/marketing/contacts/search", "POST", {
-      query: `email LIKE '%${sanitized}%' OR first_name LIKE '%${sanitized}%' OR last_name LIKE '%${sanitized}%'`,
+      query: `email LIKE '%${email}%' OR first_name LIKE '%${sanitized}%' OR last_name LIKE '%${sanitized}%'`,
     });
   } else {
-    data = await api(`/marketing/contacts?page_size=${limit}`);
+    data = await api("/marketing/contacts");
   }
   const contacts = data?.contacts || data?.result || [];
-  return contacts.map((c) => ({
+  return contacts.slice(0, max).map((c) => ({
     id: c.id,
     email: c.email,
     first_name: c.first_name,

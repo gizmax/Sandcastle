@@ -1814,3 +1814,53 @@ class TestGdrive:
             "&supportsAllDrives=true&includeItemsFromAllDrives=true"
             "&fields=files(id,name,mimeType,modifiedTime,size)"
         )
+
+
+# ---------------------------------------------------------------------------
+# sendgrid - GET /marketing/contacts is a 50-contact sample (unverified in triage)
+# ---------------------------------------------------------------------------
+
+SG_ENV = {"TOOL_SENDGRID_API_KEY": "SG.x"}
+
+
+class TestSendgridContacts:
+    def test_list_without_query_drops_the_nonexistent_page_size(self):
+        contacts = [{"id": str(i), "email": f"u{i}@e.com"} for i in range(50)]
+        out = call(
+            "sendgrid",
+            "list_contacts",
+            ["", 10],
+            env=SG_ENV,
+            responses=[{"status": 200, "body": {"result": contacts, "contact_count": 50}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://api.sendgrid.com/v3/marketing/contacts"
+        assert c["headers"]["authorization"] == "Bearer SG.x"
+        assert len(out["result"]) == 10
+
+    def test_search_lowercases_the_email_term(self):
+        out = call(
+            "sendgrid",
+            "list_contacts",
+            ["Ann@Acme.COM"],
+            env=SG_ENV,
+            responses=[{"status": 200, "body": {"result": [], "contact_count": 0}}],
+        )
+        c = out["calls"][0]
+        assert c["url"] == "https://api.sendgrid.com/v3/marketing/contacts/search"
+        assert c["json"] == {
+            "query": "email LIKE '%ann@acme.com%' OR first_name LIKE '%Ann@Acme.COM%' "
+            "OR last_name LIKE '%Ann@Acme.COM%'"
+        }
+
+    def test_search_still_escapes_quotes(self):
+        out = call(
+            "sendgrid",
+            "list_contacts",
+            ["O'Neil"],
+            env=SG_ENV,
+            responses=[{"status": 200, "body": {"result": []}}],
+        )
+        assert "o\\'neil" in out["calls"][0]["json"]["query"]
+        assert "O\\'Neil" in out["calls"][0]["json"]["query"]
