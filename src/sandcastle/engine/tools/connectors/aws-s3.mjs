@@ -15,6 +15,33 @@ const BUCKET = process.env.TOOL_AWS_S3_BUCKET || "";
 const TIMEOUT = 30_000;
 const SERVICE = "s3";
 
+/**
+ * SigV4 UriEncode: "URI encode every byte except the unreserved characters:
+ * 'A'-'Z', 'a'-'z', '0'-'9', '-', '.', '_', and '~'." encodeURIComponent
+ * leaves !'()* alone, which breaks the signature for keys containing them.
+ * https://docs.aws.amazon.com/IAM/latest/UserGuide/create-signed-request.html
+ */
+export function uriEncode(str, keepSlash = false) {
+  const out = encodeURIComponent(str).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  return keepSlash ? out.replace(/%2F/g, "/") : out;
+}
+
+function xmlUnescape(s) {
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&amp;/g, "&");
+}
+
+function xmlTag(block, tag) {
+  const m = block.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+  return m ? xmlUnescape(m[1]) : undefined;
+}
+
 function hmacSha256(key, data) {
   return crypto.createHmac("sha256", key).update(data).digest();
 }
@@ -54,7 +81,7 @@ function signRequest(method, path, query = "", headers = {}, payload = "") {
 }
 
 async function s3fetch(method, key = "", query = "", body = "", extraHeaders = {}) {
-  const path = `/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
+  const path = `/${uriEncode(key, true)}`;
   const headers = signRequest(method, key ? path : "/", query, { ...extraHeaders }, body);
   const url = `https://${BUCKET}.s3.${REGION}.amazonaws.com${path}${query ? "?" + query : ""}`;
   const ctrl = new AbortController();
@@ -71,18 +98,33 @@ async function s3fetch(method, key = "", query = "", body = "", extraHeaders = {
   } finally { clearTimeout(timer); }
 }
 
-export async function list_objects(prefix = "", maxKeys = "1000") {
-  const params = [`list-type=2`, `max-keys=${maxKeys}`];
-  if (prefix) params.push(`prefix=${encodeURIComponent(prefix)}`);
+export async function list_objects(prefix = "", maxKeys = "1000", continuationToken = "") {
+  // The canonical query string must be sorted by parameter name.
+  const params = [];
+  if (continuationToken) params.push(`continuation-token=${uriEncode(continuationToken)}`);
+  params.push(`list-type=2`, `max-keys=${uriEncode(String(maxKeys))}`);
+  if (prefix) params.push(`prefix=${uriEncode(prefix)}`);
   const resp = await s3fetch("GET", "", params.join("&"));
   const xml = await resp.text();
+  // ListObjectsV2 orders Contents children Key, LastModified, ETag, ..., Size.
+  // Read each <Contents> block on its own; a single ordered regex across the
+  // document skipped every other object and mixed up their fields.
+  // https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html
   const objects = [];
-  const regex = /<Contents>[\s\S]*?<Key>(.*?)<\/Key>[\s\S]*?<Size>(.*?)<\/Size>[\s\S]*?<LastModified>(.*?)<\/LastModified>[\s\S]*?<\/Contents>/g;
-  let match;
-  while ((match = regex.exec(xml)) !== null) {
-    objects.push({ key: match[1], size: Number(match[2]), lastModified: match[3] });
+  for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+    const block = m[1];
+    objects.push({
+      key: xmlTag(block, "Key"),
+      size: Number(xmlTag(block, "Size")),
+      lastModified: xmlTag(block, "LastModified"),
+    });
   }
-  return { count: objects.length, objects };
+  const out = { count: objects.length, objects };
+  if (xmlTag(xml, "IsTruncated") === "true") {
+    out.isTruncated = true;
+    out.nextContinuationToken = xmlTag(xml, "NextContinuationToken");
+  }
+  return out;
 }
 
 export async function get_object(key) {
@@ -114,7 +156,7 @@ export async function generate_presigned_url(key, expiresIn = "3600") {
     "X-Amz-Expires": String(expiresIn),
     "X-Amz-SignedHeaders": "host",
   });
-  const path = `/${encodeURIComponent(key).replace(/%2F/g, "/")}`;
+  const path = `/${uriEncode(key, true)}`;
   const host = `${BUCKET}.s3.${REGION}.amazonaws.com`;
   const canonicalRequest = ["GET", path, params.toString(), `host:${host}\n`, "host", "UNSIGNED-PAYLOAD"].join("\n");
   const stringToSign = ["AWS4-HMAC-SHA256", date, scope, sha256(canonicalRequest)].join("\n");

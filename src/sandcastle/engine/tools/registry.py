@@ -514,6 +514,12 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             "TOOL_ZENDESK_EMAIL",
             "TOOL_ZENDESK_API_TOKEN",
         ],
+        # API tokens are disabled by Zendesk on 2027-04-30; OAuth replaces them.
+        alternative_credential_env_vars=[
+            ["TOOL_ZENDESK_SUBDOMAIN", "TOOL_ZENDESK_OAUTH_TOKEN"],
+            ["TOOL_ZENDESK_SUBDOMAIN", "TOOL_ZENDESK_CLIENT_ID", "TOOL_ZENDESK_CLIENT_SECRET"],
+        ],
+        optional_credential_env_vars=["TOOL_ZENDESK_OAUTH_SCOPE"],
         connector_file="zendesk.mjs",
         icon="zendesk",
     ),
@@ -725,6 +731,11 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
         ],
         credential_env_vars=["TOOL_SAP_BASE_URL", "TOOL_SAP_API_KEY"],
+        # TOOL_SAP_API_KEY is the API Hub sandbox convention; real tenants use
+        # a communication user over HTTP Basic.
+        alternative_credential_env_vars=[
+            ["TOOL_SAP_BASE_URL", "TOOL_SAP_USERNAME", "TOOL_SAP_PASSWORD"],
+        ],
         connector_file="sap.mjs",
         icon="sap",
     ),
@@ -3084,6 +3095,7 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
         ],
         credential_env_vars=["TOOL_MCP_SERVER_URL"],
+        optional_credential_env_vars=["TOOL_MCP_BEARER_TOKEN"],
         connector_file="mcp-bridge.mjs",
         icon="mcp",
     ),

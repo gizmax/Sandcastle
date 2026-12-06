@@ -1050,10 +1050,15 @@ class TestAnthropicConnector:
 class TestTavilyConnector:
     """Validate Tavily connector patterns."""
 
-    def test_api_key_in_body(self):
-        """Tavily passes API key in request body, not header."""
+    def test_api_key_in_bearer_header_not_body(self):
+        """Tavily documents only Bearer auth; the key is no longer a body field.
+
+        See docs/design/049-connectors.md (tavily); the exact request is pinned
+        in tests/test_connectors_049.py::TestTavily.
+        """
         src = _read(os.path.join(CONNECTORS, "tavily.mjs"))
-        assert "api_key: API_KEY" in src
+        assert "`Bearer ${API_KEY}`" in src
+        assert "api_key: API_KEY" not in src
 
     def test_has_timeout(self):
         src = _read(os.path.join(CONNECTORS, "tavily.mjs"))

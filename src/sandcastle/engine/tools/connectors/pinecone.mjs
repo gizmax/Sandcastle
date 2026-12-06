@@ -8,6 +8,12 @@
 const API_KEY = process.env.TOOL_PINECONE_API_KEY || "";
 const HOST = (process.env.TOOL_PINECONE_INDEX_HOST || "").replace(/\/+$/, "");
 const TIMEOUT = 30_000;
+// Current stable API version. Each is supported for at least 12 months and a
+// request naming none (or a retired one) is served by the oldest supported
+// version. 2024-07 is past its window; the data-plane shapes used here
+// (upsert, query, delete, describe_index_stats) are unchanged in 2026-07.
+// https://docs.pinecone.io/reference/api/versioning
+export const API_VERSION = "2026-07";
 
 function makeSignal() {
   const controller = new AbortController();
@@ -24,7 +30,7 @@ async function api(path, method = "GET", body = null) {
       headers: {
         "Api-Key": API_KEY,
         "Content-Type": "application/json",
-        "X-Pinecone-API-Version": "2024-07",
+        "X-Pinecone-API-Version": API_VERSION,
       },
     };
     if (body !== null) opts.body = typeof body === "string" ? body : JSON.stringify(body);
