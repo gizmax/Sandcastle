@@ -22,7 +22,7 @@ jobs:
     steps:
       # Full history + tags so `git archive` can resolve the release tag.
       - name: Checkout
-        uses: actions/checkout@v4 # pin: v4
+        uses: actions/checkout@v7 # pin: v7
         with:
           fetch-depth: 0
 
@@ -68,9 +68,14 @@ jobs:
           echo "----- SHA256SUMS.txt -----"
           cat SHA256SUMS.txt
 
-      # Install cosign for keyless signing.
+      # Install cosign for keyless signing. cosign-installer v4 defaults to
+      # cosign v3, whose sign-blob wants --bundle and the new bundle format;
+      # the .sig/.pem pair below (and the verify steps in SECURITY.md) are the
+      # cosign v2 format, so the cosign release stays pinned to the v2 line.
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3 # pin: v3
+        uses: sigstore/cosign-installer@v4 # pin: v4
+        with:
+          cosign-release: "v2.6.6"
 
       # Sign the checksum file with an ephemeral, OIDC-bound key. Produces a
       # detached signature (.sig) and the signing certificate (.pem). No secret
@@ -91,7 +96,7 @@ jobs:
       # softprops/action-gh-release no-ops gracefully on workflow_dispatch when
       # there is no associated release event.
       - name: Upload release assets
-        uses: softprops/action-gh-release@v2 # pin: v2
+        uses: softprops/action-gh-release@v3 # pin: v3
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           files: |
