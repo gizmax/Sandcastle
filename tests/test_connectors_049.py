@@ -969,3 +969,54 @@ class TestShopify:
             "inventory_item_id": "123",
             "available": 7,
         }
+
+
+# ---------------------------------------------------------------------------
+# whatsapp - Graph API v18.0 expired 2026-01-26
+# ---------------------------------------------------------------------------
+
+WA_ENV = {"TOOL_WHATSAPP_TOKEN": "EAAG", "TOOL_WHATSAPP_PHONE_ID": "1055"}
+_WA_OK = [{"status": 200, "body": {"messages": [{"id": "wamid.1"}]}}]
+
+
+class TestWhatsApp:
+    def test_send_message_uses_current_graph_version(self):
+        out = call("whatsapp", "send_message", ["420777", "Ahoj"], env=WA_ENV, responses=_WA_OK)
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://graph.facebook.com/v26.0/1055/messages"
+        assert c["method"] == "POST"
+        assert c["headers"]["authorization"] == "Bearer EAAG"
+        assert c["json"] == {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": "420777",
+            "type": "text",
+            "text": {"body": "Ahoj"},
+        }
+        assert out["result"] == {"message_id": "wamid.1", "status": "sent", "to": "420777"}
+
+    def test_template_and_media_carry_recipient_type(self):
+        t = call("whatsapp", "send_template", ["1", "hello", ["x"]], env=WA_ENV, responses=_WA_OK)
+        m = call(
+            "whatsapp",
+            "send_media",
+            ["1", "https://e.com/a.png", "cap"],
+            env=WA_ENV,
+            responses=_WA_OK,
+        )
+        for out in (t, m):
+            assert out["calls"][0]["url"] == "https://graph.facebook.com/v26.0/1055/messages"
+            assert out["calls"][0]["json"]["recipient_type"] == "individual"
+        assert m["calls"][0]["json"]["image"] == {"link": "https://e.com/a.png", "caption": "cap"}
+
+    def test_get_media_uses_current_graph_version(self):
+        out = call(
+            "whatsapp",
+            "get_media",
+            ["777"],
+            env=WA_ENV,
+            responses=[{"status": 200, "body": {"url": "u", "mime_type": "image/png"}}],
+        )
+        assert out["calls"][0]["url"] == "https://graph.facebook.com/v26.0/777"
+        assert all("v18.0" not in c["url"] for c in out["calls"])

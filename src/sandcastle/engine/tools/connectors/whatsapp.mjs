@@ -1,11 +1,15 @@
 /**
- * WhatsApp Business Cloud API connector (Meta Graph API v18.0).
+ * WhatsApp Business Cloud API connector (Meta Graph API v26.0).
  * Env: TOOL_WHATSAPP_TOKEN, TOOL_WHATSAPP_PHONE_ID
  */
 
 const TOKEN = process.env.TOOL_WHATSAPP_TOKEN;
 const PHONE_ID = process.env.TOOL_WHATSAPP_PHONE_ID;
-const BASE = `https://graph.facebook.com/v18.0/${PHONE_ID}`;
+// v18.0 expired on 2026-01-26; v26.0 is the current Graph API version.
+// https://developers.facebook.com/docs/graph-api/changelog/versions
+export const GRAPH_VERSION = "v26.0";
+const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
+const BASE = `${GRAPH}/${PHONE_ID}`;
 
 async function api(path, options = {}) {
   const controller = new AbortController();
@@ -29,6 +33,7 @@ export async function send_message(to, text) {
     method: "POST",
     body: JSON.stringify({
       messaging_product: "whatsapp",
+      recipient_type: "individual",
       to: String(to),
       type: "text",
       text: { body: text },
@@ -46,6 +51,7 @@ export async function send_template(to, templateName, parameters = []) {
     method: "POST",
     body: JSON.stringify({
       messaging_product: "whatsapp",
+      recipient_type: "individual",
       to: String(to),
       type: "template",
       template: { name: templateName, language: { code: "en" }, components },
@@ -57,6 +63,7 @@ export async function send_template(to, templateName, parameters = []) {
 export async function send_media(to, mediaUrl, caption = "", type = "image") {
   const body = {
     messaging_product: "whatsapp",
+    recipient_type: "individual",
     to: String(to),
     type,
     [type]: { link: mediaUrl },
@@ -69,7 +76,7 @@ export async function send_media(to, mediaUrl, caption = "", type = "image") {
 }
 
 export async function get_media(mediaId) {
-  const data = await api(`https://graph.facebook.com/v18.0/${mediaId}`);
+  const data = await api(`${GRAPH}/${mediaId}`);
   return { id: mediaId, url: data.url, mime_type: data.mime_type, file_size: data.file_size };
 }
 
