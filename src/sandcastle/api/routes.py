@@ -4419,16 +4419,16 @@ async def advisor_status() -> ApiResponse:
     # Determine current provider from configured keys
     if mistral_configured:
         current_provider = "mistral"
-        current_model = "mistral-large-latest"
+        current_model = "mistral-large-4-0"
     elif openai_configured:
         current_provider = "openai"
-        current_model = "gpt-4o"
+        current_model = "gpt-6.2-sol"
     elif ollama_running:
         current_provider = "ollama"
-        current_model = "llama3.2"
+        current_model = "gemma4:e4b"
     else:
         current_provider = "anthropic"
-        current_model = "claude-sonnet-4-6"
+        current_model = "claude-sonnet-5-5"
 
     data_residency: str | None = None
     if current_provider == "mistral":
@@ -4598,21 +4598,23 @@ async def advisor_cost_estimate() -> ApiResponse:
     mistral_configured = bool(settings.mistral_api_key)
     openai_configured = bool(settings.openai_api_key)
 
+    # Estimates price a typical advisor call (~5K input + 2K output tokens) at
+    # list prices: Sonnet 5.5 and gpt-6.2-sol $2/$10, Mistral Large 4 $0.70/$2.10.
     if mistral_configured:
         current = CostEstimateEntry(provider="mistral", model="mistral-large", estimated_cost=0.008)
     elif openai_configured:
-        current = CostEstimateEntry(provider="openai", model="gpt-4o", estimated_cost=0.030)
+        current = CostEstimateEntry(provider="openai", model="gpt-6.2-sol", estimated_cost=0.030)
     else:
-        current = CostEstimateEntry(provider="anthropic", model="claude-sonnet-4-6", estimated_cost=0.045)
+        current = CostEstimateEntry(provider="anthropic", model="claude-sonnet-5-5", estimated_cost=0.030)
 
     alternatives: list[CostEstimateEntry] = []
     if current.provider != "anthropic" and anthropic_configured:
-        alternatives.append(CostEstimateEntry(provider="anthropic", model="claude-sonnet-4-6", estimated_cost=0.045))
+        alternatives.append(CostEstimateEntry(provider="anthropic", model="claude-sonnet-5-5", estimated_cost=0.030))
     if current.provider != "mistral":
         alternatives.append(CostEstimateEntry(provider="mistral", model="mistral-large", estimated_cost=0.008))
     if current.provider != "openai" and openai_configured:
-        alternatives.append(CostEstimateEntry(provider="openai", model="gpt-4o", estimated_cost=0.030))
-    alternatives.append(CostEstimateEntry(provider="ollama", model="llama3.2", estimated_cost=0.000))
+        alternatives.append(CostEstimateEntry(provider="openai", model="gpt-6.2-sol", estimated_cost=0.030))
+    alternatives.append(CostEstimateEntry(provider="ollama", model="gemma4:e4b", estimated_cost=0.000))
 
     return ApiResponse(
         data=AdvisorCostEstimateResponse(current=current, alternatives=alternatives)

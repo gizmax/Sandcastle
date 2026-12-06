@@ -367,7 +367,7 @@ class LocalRuntime(AgentRuntime):
         import httpx
 
         ollama_url = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
-        ollama_model = os.environ.get("OLLAMA_MODEL", "llama3.2")
+        ollama_model = os.environ.get("OLLAMA_MODEL", "gemma4:e4b")
 
         messages: list[dict[str, str]] = []
         if system_prompt:
