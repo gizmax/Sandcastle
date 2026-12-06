@@ -602,3 +602,129 @@ class TestMcpBridgeLegacy:
         out = run_bridge(mcp(handler), "list_tools")
         assert not out["ok"]
         assert "HTTP+SSE" in out["error"]
+
+
+# ---------------------------------------------------------------------------
+# Fetch-recorder harness (048 style) that also records multipart bodies
+# ---------------------------------------------------------------------------
+
+_HARNESS = r"""
+const RESPONSES = JSON.parse(process.env.__H_RESPONSES || "[]");
+const calls = [];
+let i = 0;
+globalThis.fetch = async (url, opts = {}) => {
+  const headers = {};
+  const src = opts.headers || {};
+  const entries = typeof src.entries === "function" && !(src.constructor === Object)
+    ? [...src.entries()] : Object.entries(src);
+  for (const [k, v] of entries) headers[k.toLowerCase()] = v;
+  const body = opts.body;
+  let json = null, form = null;
+  if (typeof body === "string") { try { json = JSON.parse(body); } catch { /* not json */ } }
+  if (body instanceof FormData) {
+    form = {};
+    for (const [k, v] of body.entries()) {
+      form[k] = typeof v === "string" ? v : { filename: v.name, size: v.size, type: v.type };
+    }
+  }
+  calls.push({
+    url: String(url), method: opts.method || "GET", headers,
+    body: typeof body === "string" ? body : null, json, form,
+  });
+  const spec = RESPONSES[i] || RESPONSES[RESPONSES.length - 1] || { status: 200, body: {} };
+  i++;
+  const text = typeof spec.body === "string" ? spec.body : JSON.stringify(spec.body ?? {});
+  return new Response(spec.status === 204 ? null : text, {
+    status: spec.status ?? 200,
+    headers: { "content-type": "application/json", ...(spec.headers || {}) },
+  });
+};
+const mod = await import(process.env.__H_CONNECTOR);
+const out = { calls: [], ok: true, result: null, error: null };
+try { out.result = await mod[process.env.__H_FN](...JSON.parse(process.env.__H_ARGS || "[]")); }
+catch (err) { out.ok = false; out.error = err.message; }
+out.calls = calls;
+console.log("__H_BEGIN__" + JSON.stringify(out) + "__H_END__");
+"""
+
+
+def call(connector, fn, args=None, env=None, responses=None) -> dict:
+    """Like test_connectors_048.call_connector, plus `form` for multipart bodies."""
+    proc_env = dict(_BASE_ENV)
+    proc_env.update(env or {})
+    proc_env.update(
+        {
+            "__H_CONNECTOR": str(CONNECTORS_DIR / f"{connector}.mjs"),
+            "__H_FN": fn,
+            "__H_ARGS": json.dumps(args or []),
+            "__H_RESPONSES": json.dumps(
+                responses if responses is not None else [{"status": 200, "body": {}}]
+            ),
+        }
+    )
+    out = subprocess.run(
+        ["node", "--input-type=module", "-e", _HARNESS],
+        capture_output=True,
+        text=True,
+        timeout=90,
+        env=proc_env,
+    )
+    if "__H_BEGIN__" not in out.stdout:
+        raise AssertionError(f"no result for {connector}.{fn}\n{out.stdout}\n{out.stderr}")
+    return json.loads(out.stdout.split("__H_BEGIN__")[1].split("__H_END__")[0])
+
+
+# ---------------------------------------------------------------------------
+# elevenlabs - eleven_monolingual_v1 removed 2026-07-09
+# ---------------------------------------------------------------------------
+
+ELEVEN_ENV = {"TOOL_ELEVENLABS_API_KEY": "xi-key"}
+
+
+class TestElevenLabs:
+    def test_tts_default_model_is_no_longer_the_removed_one(self):
+        out = call("elevenlabs", "text_to_speech", ["Hello", "voice123"], env=ELEVEN_ENV)
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://api.elevenlabs.io/v1/text-to-speech/voice123"
+        assert c["method"] == "POST"
+        assert c["headers"]["xi-api-key"] == "xi-key"
+        assert c["json"] == {
+            "text": "Hello",
+            "model_id": "eleven_multilingual_v2",
+            "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+        }
+
+    def test_tts_output_format_is_a_query_parameter(self):
+        out = call(
+            "elevenlabs",
+            "text_to_speech",
+            ["Hi", "v1", json.dumps({"output_format": "mp3_22050_32", "model_id": "eleven_v4"})],
+            env=ELEVEN_ENV,
+        )
+        c = out["calls"][0]
+        assert (
+            c["url"] == "https://api.elevenlabs.io/v1/text-to-speech/v1?output_format=mp3_22050_32"
+        )
+        assert "output_format" not in c["json"]
+        assert c["json"]["model_id"] == "eleven_v4"
+
+    def test_stt_sends_file_field_and_current_model(self):
+        out = call(
+            "elevenlabs",
+            "speech_to_text",
+            ["https://example.com/a.mp3"],
+            env=ELEVEN_ENV,
+            responses=[
+                {"status": 200, "body": "AUDIO"},
+                {"status": 200, "body": {"text": "hi", "language_code": "en"}},
+            ],
+        )
+        assert out["ok"], out["error"]
+        stt = out["calls"][1]
+        assert stt["url"] == "https://api.elevenlabs.io/v1/speech-to-text"
+        assert stt["headers"]["xi-api-key"] == "xi-key"
+        assert set(stt["form"]) == {"file", "model_id"}
+        assert stt["form"]["model_id"] == "scribe_v3"
+        assert stt["form"]["file"]["filename"] == "audio.mp3"
+        assert out["result"] == {"text": "hi", "language": "en"}

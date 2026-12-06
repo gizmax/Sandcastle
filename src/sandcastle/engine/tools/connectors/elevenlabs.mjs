@@ -10,6 +10,8 @@ import { Buffer } from "node:buffer";
 const API_KEY = process.env.TOOL_ELEVENLABS_API_KEY || "";
 const BASE = "https://api.elevenlabs.io/v1";
 const TIMEOUT = 30_000;
+export const DEFAULT_TTS_MODEL = "eleven_multilingual_v2";
+export const DEFAULT_STT_MODEL = "scribe_v3";
 
 function makeSignal() {
   const controller = new AbortController();
@@ -44,16 +46,22 @@ export async function text_to_speech(text, voiceId, options = "{}") {
   const opts = typeof options === "string" ? JSON.parse(options) : options;
   const payload = {
     text,
-    model_id: opts.model_id || "eleven_monolingual_v1",
+    // eleven_monolingual_v1 was removed on 2026-07-09. eleven_multilingual_v2
+    // is the API's own default for TTS endpoints and one of the two models
+    // the docs recommend for quality (https://elevenlabs.io/docs/overview/models).
+    model_id: opts.model_id || DEFAULT_TTS_MODEL,
     voice_settings: {
       stability: opts.stability ?? 0.5,
       similarity_boost: opts.similarity_boost ?? 0.75,
     },
   };
-  if (opts.output_format) payload.output_format = opts.output_format;
+  // output_format is a query parameter; in the JSON body it was ignored.
+  const query = opts.output_format
+    ? `?output_format=${encodeURIComponent(opts.output_format)}`
+    : "";
   const { signal, clear } = makeSignal();
   try {
-    const resp = await fetch(`${BASE}/text-to-speech/${voiceId}`, {
+    const resp = await fetch(`${BASE}/text-to-speech/${voiceId}${query}`, {
       method: "POST",
       signal,
       headers: {
@@ -118,8 +126,9 @@ export async function speech_to_text(audioUrl) {
   }
   // Submit to ElevenLabs speech-to-text
   const form = new FormData();
-  form.append("audio", new Blob([audioBuffer]), "audio.mp3");
-  form.append("model_id", "scribe_v1");
+  // The multipart field is `file` (not `audio`); scribe_v1 is deprecated.
+  form.append("file", new Blob([audioBuffer]), "audio.mp3");
+  form.append("model_id", DEFAULT_STT_MODEL);
   const { signal, clear } = makeSignal();
   try {
     const resp = await fetch(`${BASE}/speech-to-text`, {
