@@ -1068,3 +1068,141 @@ class TestPinecone:
         assert c["url"] == f"https://idx-abc.svc.pinecone.io{path}"
         assert c["method"] == "POST"
         assert c["headers"]["x-pinecone-api-version"] == "2026-07"
+
+
+# ---------------------------------------------------------------------------
+# zendesk - API tokens: none new since 2026-10-27, all disabled 2027-04-30
+# ---------------------------------------------------------------------------
+
+_ZD_TICKET = {"status": 201, "body": {"ticket": {"id": 5, "url": "u", "status": "new"}}}
+
+
+class TestZendeskAuth:
+    def test_oauth_access_token_is_sent_as_bearer(self):
+        out = call(
+            "zendesk",
+            "create_ticket",
+            ["Help", "Body", "high"],
+            env={"TOOL_ZENDESK_SUBDOMAIN": "acme", "TOOL_ZENDESK_OAUTH_TOKEN": "oat-1"},
+            responses=[_ZD_TICKET],
+        )
+        assert out["ok"], out["error"]
+        assert len(out["calls"]) == 1
+        c = out["calls"][0]
+        assert c["url"] == "https://acme.zendesk.com/api/v2/tickets.json"
+        assert c["headers"]["authorization"] == "Bearer oat-1"
+        assert c["json"] == {
+            "ticket": {"subject": "Help", "description": "Body", "priority": "high"}
+        }
+
+    def test_client_credentials_fetches_a_token_first(self):
+        env = {
+            "TOOL_ZENDESK_SUBDOMAIN": "acme",
+            "TOOL_ZENDESK_CLIENT_ID": "cid",
+            "TOOL_ZENDESK_CLIENT_SECRET": "csec",
+        }
+        out = call(
+            "zendesk",
+            "create_ticket",
+            ["Help", "Body"],
+            env=env,
+            responses=[
+                {"status": 201, "body": {"access_token": "at-9", "token_type": "bearer"}},
+                _ZD_TICKET,
+            ],
+        )
+        assert out["ok"], out["error"]
+        tok, req = out["calls"]
+        assert tok["url"] == "https://acme.zendesk.com/oauth/tokens"
+        assert tok["method"] == "POST"
+        assert "authorization" not in tok["headers"]
+        assert tok["json"] == {
+            "grant_type": "client_credentials",
+            "client_id": "cid",
+            "client_secret": "csec",
+            "scope": "read write",
+        }
+        assert req["headers"]["authorization"] == "Bearer at-9"
+
+    def test_client_credentials_refetches_once_on_401(self):
+        env = {
+            "TOOL_ZENDESK_SUBDOMAIN": "acme",
+            "TOOL_ZENDESK_CLIENT_ID": "cid",
+            "TOOL_ZENDESK_CLIENT_SECRET": "csec",
+            "TOOL_ZENDESK_OAUTH_SCOPE": "tickets:read",
+        }
+        out = call(
+            "zendesk",
+            "get_tickets",
+            [],
+            env=env,
+            responses=[
+                {"status": 201, "body": {"access_token": "old"}},
+                {"status": 401, "body": {"error": "expired"}},
+                {"status": 201, "body": {"access_token": "new"}},
+                {"status": 200, "body": {"tickets": []}},
+            ],
+        )
+        assert out["ok"], out["error"]
+        assert [c["url"].split(".com")[1] for c in out["calls"]] == [
+            "/oauth/tokens",
+            "/api/v2/tickets.json?per_page=20",
+            "/oauth/tokens",
+            "/api/v2/tickets.json?per_page=20",
+        ]
+        assert out["calls"][0]["json"]["scope"] == "tickets:read"
+        assert out["calls"][3]["headers"]["authorization"] == "Bearer new"
+
+    def test_api_token_path_still_works_until_sunset(self):
+        out = call(
+            "zendesk",
+            "update_ticket",
+            ["5", "solved"],
+            env={
+                "TOOL_ZENDESK_SUBDOMAIN": "acme",
+                "TOOL_ZENDESK_EMAIL": "a@acme.com",
+                "TOOL_ZENDESK_API_TOKEN": "tok",
+            },
+            responses=[{"status": 200, "body": {"ticket": {"id": 5, "status": "solved"}}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://acme.zendesk.com/api/v2/tickets/5.json"
+        assert c["method"] == "PUT"
+        auth = c["headers"]["authorization"]
+        assert auth.startswith("Basic ")
+        assert base64.b64decode(auth.split(" ", 1)[1]).decode() == "a@acme.com/token:tok"
+
+    def test_oauth_wins_when_both_are_set(self):
+        out = call(
+            "zendesk",
+            "get_tickets",
+            [],
+            env={
+                "TOOL_ZENDESK_SUBDOMAIN": "acme",
+                "TOOL_ZENDESK_EMAIL": "a@acme.com",
+                "TOOL_ZENDESK_API_TOKEN": "tok",
+                "TOOL_ZENDESK_OAUTH_TOKEN": "oat",
+            },
+            responses=[{"status": 200, "body": {"tickets": []}}],
+        )
+        assert out["calls"][0]["headers"]["authorization"] == "Bearer oat"
+
+    def test_unconfigured_fails_before_network(self):
+        out = call("zendesk", "get_tickets", [], env={"TOOL_ZENDESK_SUBDOMAIN": "acme"})
+        assert not out["ok"]
+        assert "not configured" in out["error"]
+        assert out["calls"] == []
+
+    def test_registry_accepts_the_oauth_credential_sets(self):
+        from sandcastle.engine.tools.registry import TOOL_REGISTRY
+
+        tool = TOOL_REGISTRY["zendesk"]
+        assert ["TOOL_ZENDESK_SUBDOMAIN", "TOOL_ZENDESK_OAUTH_TOKEN"] in (
+            tool.alternative_credential_env_vars
+        )
+        assert [
+            "TOOL_ZENDESK_SUBDOMAIN",
+            "TOOL_ZENDESK_CLIENT_ID",
+            "TOOL_ZENDESK_CLIENT_SECRET",
+        ] in tool.alternative_credential_env_vars

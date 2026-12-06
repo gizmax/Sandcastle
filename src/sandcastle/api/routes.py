@@ -9988,6 +9988,8 @@ _SENSITIVE_KEYS = frozenset({
     "tool_salesforce_client_secret",
     "tool_salesforce_refresh_token",
     "tool_zendesk_api_token",
+    "tool_zendesk_oauth_token",
+    "tool_zendesk_client_secret",
     "tool_mcp_bearer_token",
     "tool_smtp_password",
     "tool_google_service_account",
