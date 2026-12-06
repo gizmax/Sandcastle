@@ -92,17 +92,30 @@ def init_sentry() -> bool:
             traces_sample_rate=0.0,  # Errors only
             before_send=_anonymize_event,
             integrations=[
-                FastApiIntegration(
-                    transaction_style="endpoint"
-                ),
+                FastApiIntegration(),
+                # sentry-sdk 3: breadcrumb_level is the old `level`; `level`
+                # now selects Sentry Logs, which we do not send.
                 LoggingIntegration(
-                    level=logging.WARNING,
+                    level=None,
+                    breadcrumb_level=logging.WARNING,
                     event_level=logging.ERROR,
                 ),
             ],
-            enable_tracing=False,
             server_name=None,  # Don't send hostname
-            send_default_pii=False,
+            # sentry-sdk 3 replaced send_default_pii with data_collection,
+            # whose defaults collect more; turn every category off.
+            data_collection={
+                "user_info": False,
+                "cookies": {"mode": "off"},
+                "http_headers": {"request": {"mode": "off"}},
+                "http_bodies": [],
+                "url_query_params": {"mode": "off"},
+                "graphql": {"document": False, "variables": False},
+                "gen_ai": {"inputs": False, "outputs": False},
+                "mcp": {"inputs": False, "outputs": False},
+                "database_query_data": False,
+                "stack_frame_variables": False,
+            },
         )
         sentry_sdk.set_tag(
             "sandbox_backend", settings.sandbox_backend
@@ -292,7 +305,7 @@ def capture_step_error(
     try:
         import sentry_sdk
 
-        with sentry_sdk.push_scope() as scope:
+        with sentry_sdk.new_scope() as scope:
             scope.set_tag("step_id", step_id)
             scope.set_tag("step_type", step_type)
             scope.set_tag("model", model)
@@ -324,7 +337,7 @@ def capture_backend_error(
     try:
         import sentry_sdk
 
-        with sentry_sdk.push_scope() as scope:
+        with sentry_sdk.new_scope() as scope:
             scope.set_tag("backend", backend)
             scope.set_tag("operation", operation)
             scope.set_context("backend", {

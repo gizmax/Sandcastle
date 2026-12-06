@@ -139,7 +139,7 @@ class TestTelemetrySetRunContext:
             mock_scope.__exit__ = MagicMock(return_value=False)
 
             mock_sentry = MagicMock()
-            mock_sentry.push_scope = MagicMock(return_value=mock_scope)
+            mock_sentry.new_scope = MagicMock(return_value=mock_scope)
             mock_sentry.capture_exception = MagicMock()
 
             with patch.dict("sys.modules", {"sentry_sdk": mock_sentry}):

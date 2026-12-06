@@ -566,7 +566,7 @@ class TestMCPResourceHandlers:
         from sandcastle.mcp_server import create_mcp_server
 
         server = create_mcp_server()
-        # Server is a FastMCP instance
+        # Server is an MCPServer instance
         assert hasattr(server, "name") or hasattr(server, "_tools") or server is not None
 
 

@@ -190,14 +190,14 @@ def _pdf_to_images(file_path: str, pages: str | None = None) -> list[bytes]:
         List of PNG image bytes, one per page
     """
     try:
-        import fitz  # pymupdf
+        import pymupdf
     except ImportError:
         raise ImportError(
             "pymupdf is required for PDF-to-image conversion (GLM-OCR). "
             "Install with: pip install sandcastle-ai[parse]"
         )
 
-    doc = fitz.open(file_path)
+    doc = pymupdf.open(file_path)
     page_range = _parse_page_ranges(pages, len(doc)) if pages else range(len(doc))
 
     images = []
@@ -306,9 +306,9 @@ def _parse_with_glm_ocr(
 def _count_pages_hint(file_path: str, pages: str | None) -> int:
     """Best-effort page count without requiring pymupdf."""
     try:
-        import fitz
+        import pymupdf
 
-        doc = fitz.open(file_path)
+        doc = pymupdf.open(file_path)
         total = len(doc)
         doc.close()
         if pages:
@@ -341,14 +341,14 @@ def _parse_page_ranges(pages_str: str | None, total: int) -> list[int]:
 def _parse_pdf(path: Path, output_format: str, pages: str | None, ocr: bool) -> ParseResult:
     """Parse PDF using pymupdf with spatial layout preservation."""
     try:
-        import fitz  # pymupdf
+        import pymupdf
     except ImportError:
         raise ImportError(
             "pymupdf is required for PDF parsing. "
             "Install with: pip install sandcastle-ai[parse]"
         )
 
-    doc = fitz.open(str(path))
+    doc = pymupdf.open(str(path))
     total_pages = len(doc)
     page_indices = _parse_page_ranges(pages, total_pages)
 
@@ -409,9 +409,9 @@ def _extract_page_markdown(page, page_num: int) -> str:
     - Tables (aligned columns -> markdown table)
     - Lists (bullet/number patterns -> - item)
     """
-    import fitz
+    import pymupdf
 
-    blocks = page.get_text("dict", flags=fitz.TEXT_PRESERVE_WHITESPACE)["blocks"]
+    blocks = page.get_text("dict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE)["blocks"]
     lines = []
 
     for block in blocks:
@@ -493,11 +493,11 @@ def screenshot_page(path: str, page: int = 0, dpi: int = 150) -> bytes:
     Returns PNG bytes for vision model consumption.
     """
     try:
-        import fitz
+        import pymupdf
     except ImportError:
         raise ImportError("pymupdf required: pip install sandcastle-ai[parse]")
 
-    doc = fitz.open(path)
+    doc = pymupdf.open(path)
     if page >= len(doc):
         raise ValueError(f"Page {page} out of range (document has {len(doc)} pages)")
     pix = doc[page].get_pixmap(dpi=dpi)

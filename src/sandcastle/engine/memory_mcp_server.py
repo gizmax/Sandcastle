@@ -516,7 +516,7 @@ async def _tool_list_memories(
     return {"results": [_normalize_record(r) for r in (records or [])]}
 
 
-#: Public registry the test suite and the FastMCP wiring iterate over.
+#: Public registry the test suite and the MCPServer wiring iterate over.
 TOOL_HANDLERS: dict[str, Callable[..., Awaitable[dict[str, Any]]]] = {
     "add": _tool_add,
     "search": _tool_search,
@@ -616,29 +616,32 @@ def render_memory_qa_prompt(user_id: str, question: str = "") -> str:
 
 
 # ---------------------------------------------------------------------------
-# FastMCP wiring
+# MCPServer wiring
 # ---------------------------------------------------------------------------
 
 
 def create_memory_mcp_server() -> Any:
-    """Create the FastMCP server exposing all four tools, two resources, one prompt."""
+    """Create the MCPServer exposing all four tools, two resources, one prompt."""
     try:
-        from mcp.server.fastmcp import FastMCP
+        from mcp.server.mcpserver import MCPServer
     except ImportError as exc:  # pragma: no cover - exercised when mcp is absent
         raise MemoryMCPError(
             "MCP package is not installed. Install with: pip install 'sandcastle-ai[mcp]'.",
             code="mcp_missing",
         ) from exc
 
-    server = FastMCP(
+    from sandcastle import __version__
+
+    server = MCPServer(
         "Sandcastle Memory",
+        version=__version__,
         instructions=(
             "Memory operations backed by Sandcastle's mem0+Qdrant store. "
             "Use add/search/forget/list_memories for per-user memory CRUD."
         ),
     )
 
-    # The FastMCP decorators infer schemas from typed function signatures.
+    # The MCPServer decorators infer schemas from typed function signatures.
     # We attach our handwritten schema + examples via the ``meta`` field so
     # downstream clients can introspect the convention payload.
     for tool_def in TOOL_DEFINITIONS:
@@ -718,6 +721,9 @@ class _BearerAuthMiddleware:
         await self.app(scope, receive, send)
 
 
+_STREAMABLE_HTTP_HOST = "127.0.0.1"
+
+
 def serve(transport: str = "stdio", port: int = 8765) -> None:
     """Start the Memory MCP server on the requested transport."""
     if transport not in {"stdio", "streamable-http"}:
@@ -751,26 +757,23 @@ def serve(transport: str = "stdio", port: int = 8765) -> None:
             "before exposing this beyond localhost."
         )
 
-    # FastMCP reads the port from its settings object.
-    try:
-        server.settings.port = int(port)
-    except Exception:  # pragma: no cover - defensive
-        pass
-
+    # Host and port are run()/app-factory arguments in mcp 2.x (the server's
+    # settings no longer carry them); bind loopback as mcp 1.x did by default.
+    host = _STREAMABLE_HTTP_HOST
     if token:
         # Wrap the streamable-http ASGI app with bearer enforcement and run it
-        # ourselves, since FastMCP.run has no per-request auth hook.
+        # ourselves, since MCPServer.run has no per-request auth hook.
         import uvicorn
 
-        app = _BearerAuthMiddleware(server.streamable_http_app(), token)
+        app = _BearerAuthMiddleware(server.streamable_http_app(host=host), token)
         uvicorn.run(
             app,
-            host=server.settings.host,
+            host=host,
             port=int(port),
             log_level=str(server.settings.log_level).lower(),
         )
     else:
-        server.run(transport="streamable-http")
+        server.run(transport="streamable-http", host=host, port=int(port))
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
