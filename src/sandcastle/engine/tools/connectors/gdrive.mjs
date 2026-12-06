@@ -5,7 +5,7 @@
  * Credentials: TOOL_GOOGLE_SERVICE_ACCOUNT (JSON key file content or path)
  */
 
-import { execSync } from "node:child_process";
+import { createSign } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 
 const SERVICE_ACCOUNT_RAW = process.env.TOOL_GOOGLE_SERVICE_ACCOUNT || "";
@@ -37,14 +37,10 @@ async function getAccessToken() {
 
   const sigInput = `${header}.${claim}`;
 
-  // Use openssl for RSA signing (available in all sandbox environments)
-  const keyFile = "/tmp/_sa_key.pem";
-  execSync(`echo '${serviceAccount.private_key.replace(/'/g, "'\\''")}' > ${keyFile}`);
-  const sig = execSync(
-    `echo -n '${sigInput}' | openssl dgst -sha256 -sign ${keyFile} | openssl base64 -A | tr '+/' '-_' | tr -d '='`,
-    { encoding: "utf-8" }
-  ).trim();
-  execSync(`rm -f ${keyFile}`);
+  // Sign in-process. The key used to be written to a fixed /tmp path and
+  // signed through a shell pipeline: readable by any local process while it
+  // existed, and left behind whenever the signing command failed.
+  const sig = createSign("RSA-SHA256").update(sigInput).sign(serviceAccount.private_key, "base64url");
 
   const jwt = `${sigInput}.${sig}`;
 

@@ -2088,3 +2088,15 @@ class TestServiceNow:
             responses=[{"status": 200, "body": {"result": []}}],
         )
         assert out["calls"][0]["url"].endswith("&sysparm_query=state%3D-1")
+
+
+def test_gdrive_signs_in_process_without_a_key_file():
+    """The service-account key must never be written to disk or passed to a shell."""
+    from pathlib import Path
+
+    src = (
+        Path(__file__).resolve().parents[1]
+        / "src/sandcastle/engine/tools/connectors/gdrive.mjs"
+    ).read_text()
+    assert "child_process" not in src and "_sa_key" not in src and "openssl" not in src
+    assert 'createSign("RSA-SHA256")' in src
