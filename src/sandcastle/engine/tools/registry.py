@@ -2647,55 +2647,78 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
     "abra": ToolDefinition(
         name="abra",
         description=(
-            "ABRA Gen (ABRA Software) - business partners, invoices,"
-            " orders, and warehouse management via REST API"
+            "ABRA Gen (ABRA Software) - firms, issued invoices, received (sales) orders"
+            " and store-card stock via the ABRA Gen Web API"
         ),
         category="erp",
         functions=[
             ToolFunction(
                 name="get_firms",
-                description="Search business partners (firms)",
+                description="Search current, visible firms (business partners)",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Search by name or ICO"},
+                        "query": {
+                            "type": "string",
+                            "description": "Name contains (case-insensitive), or exact ICO",
+                        },
                         "limit": {"type": "integer", "description": "Max results", "default": 20},
                     },
                 },
             ),
             ToolFunction(
                 name="get_issued_invoices",
-                description="List issued invoices with optional filters",
+                description="List issued invoices, newest first",
                 parameters={
                     "type": "object",
                     "properties": {
                         "firm_id": {
                             "type": "string",
-                            "description": "Filter by firm (partner) ID",
+                            "description": "Filter by firm ID (ABRA object ID, e.g. 1100000101)",
                         },
                         "status": {
                             "type": "string",
-                            "description": "Filter by status (draft, posted, paid)",
+                            "description": (
+                                "Not supported: ABRA Gen has no single invoice status field."
+                                " Leave empty and use where"
+                            ),
                         },
                         "limit": {"type": "integer", "description": "Max results", "default": 20},
+                        "where": {
+                            "type": "string",
+                            "description": (
+                                "Extra ABRA query-language condition, ANDed in"
+                                " (e.g. DueDate$DATE lt '2026-12-01')"
+                            ),
+                        },
                     },
                 },
             ),
             ToolFunction(
                 name="create_issued_invoice",
-                description="Create a new issued invoice",
+                description="Create an issued invoice with text/amount rows",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "firm_id": {"type": "string", "description": "Firm (partner) ID"},
+                        "firm_id": {"type": "string", "description": "Firm ID"},
                         "rows": {
                             "type": "array",
-                            "description": "Invoice rows [{text, quantity, unit_price}]",
+                            "description": (
+                                "Invoice rows [{text, quantity, unit_price, division_id?,"
+                                " vatrate_id?}]; each becomes a row of type 1 with"
+                                " TotalPrice = quantity * unit_price"
+                            ),
                         },
                         "due_days": {
                             "type": "integer",
-                            "description": "Payment due in days",
+                            "description": "Payment due in days (DueTerm)",
                             "default": 14,
+                        },
+                        "docqueue_id": {
+                            "type": "string",
+                            "description": (
+                                "Document queue ID; defaults to TOOL_ABRA_INVOICE_DOCQUEUE_ID"
+                            ),
                         },
                     },
                     "required": ["firm_id", "rows"],
@@ -2703,7 +2726,7 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
             ToolFunction(
                 name="get_orders",
-                description="List sales orders",
+                description="List received (sales) orders, newest first",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -2714,27 +2737,30 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
             ToolFunction(
                 name="get_store_cards",
-                description="Query warehouse store cards (stock items)",
+                description="Stock per store card and store (store subcards)",
                 parameters={
                     "type": "object",
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "Search by name or code",
+                            "description": "Card name contains, or exact card code",
                         },
                         "store_id": {
                             "type": "string",
                             "description": "Filter by store (warehouse) ID",
                         },
+                        "limit": {"type": "integer", "description": "Max results", "default": 50},
                     },
                 },
             ),
         ],
         credential_env_vars=[
             "TOOL_ABRA_BASE_URL",
+            "TOOL_ABRA_CONNECTION",
             "TOOL_ABRA_USERNAME",
             "TOOL_ABRA_PASSWORD",
         ],
+        optional_credential_env_vars=["TOOL_ABRA_INVOICE_DOCQUEUE_ID"],
         connector_file="abra.mjs",
         icon="abra",
     ),

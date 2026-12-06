@@ -672,3 +672,254 @@ class TestShopifyGraphQL:
             "https://acme.myshopify.com/admin/api/2026-10/orders/450789469.json"
         )
         assert out["result"] == {"id": 450789469}
+
+
+# ---------------------------------------------------------------------------
+# abra - rewritten onto the ABRA Gen Web API (help.abra.eu, Part53_API)
+# ---------------------------------------------------------------------------
+
+ABRA_ENV = {
+    "TOOL_ABRA_BASE_URL": "https://abra.example.cz:699/",
+    "TOOL_ABRA_CONNECTION": "data",
+    "TOOL_ABRA_USERNAME": "Supervisor",
+    "TOOL_ABRA_PASSWORD": "1234",
+}
+# The help's own example: "Supervisor:1234" -> U3VwZXJ2aXNvcjoxMjM0
+_ABRA_AUTH = "Basic U3VwZXJ2aXNvcjoxMjM0"
+_ABRA = "https://abra.example.cz:699/data"
+
+
+def _abra_get(c, collection):
+    assert c["method"] == "GET"
+    assert c["url"].split("?")[0] == f"{_ABRA}/{collection}"
+    assert c["headers"]["authorization"] == _ABRA_AUTH
+    assert c["headers"]["accept"] == "application/json"
+    assert c["body"] is None
+    return {k: v[0] for k, v in _query(c["url"]).items()}
+
+
+class TestAbraGen:
+    def test_get_firms_query_and_mapping(self):
+        out = call(
+            "abra", "get_firms", ["Abra Soft", 5], env=ABRA_ENV,
+            responses=[{"status": 200, "body": [{
+                "ID": "7R00000101", "Code": "112", "Name": "ABRA Software a.s.",
+                "OrgIdentNumber": "25097563", "VATIdentNumber": "CZ25097563",
+                "City": "Praha", "EMail": "",
+            }]}],
+        )
+        assert out["ok"], out["error"]
+        q = _abra_get(out["calls"][0], "firms")
+        assert q == {
+            "select": (
+                "ID,Code,Name,OrgIdentNumber,VATIdentNumber,"
+                "ResidenceAddress_ID.City as City,ResidenceAddress_ID.EMail as EMail"
+            ),
+            "where": (
+                "Firm_ID = null and Hidden = 'N' and "
+                "(lower(Name) like '*abra soft*' or OrgIdentNumber eq 'Abra Soft')"
+            ),
+            "orderby": "Name",
+            "take": "5",
+        }
+        # Spaces travel as '+', the form ABRA's own examples use.
+        assert "+as+City" in out["calls"][0]["url"]
+        assert out["result"] == [{
+            "id": "7R00000101", "code": "112", "name": "ABRA Software a.s.",
+            "ico": "25097563", "dic": "CZ25097563", "email": None, "city": "Praha",
+        }]
+
+    def test_response_keys_are_matched_case_insensitively(self):
+        out = call("abra", "get_firms", [], env=ABRA_ENV,
+                   responses=[{"status": 200, "body": [{"id": "1", "name": "x", "city": "Brno"}]}])
+        assert out["result"][0]["id"] == "1" and out["result"][0]["city"] == "Brno"
+        assert "where" in _abra_get(out["calls"][0], "firms")
+
+    def test_get_issued_invoices(self):
+        out = call(
+            "abra", "get_issued_invoices", ["3000000101", "", 3, "Amount gt 1000"],
+            env=ABRA_ENV,
+            responses=[{"status": 200, "body": [{
+                "ID": "1130000101", "DisplayName": "FV-1/2026", "FirmName": "Acme",
+                "Amount": 8330, "CurrencyCode": "CZK",
+                "DocDate$DATE": "2026-11-14T23:00:00.000Z",
+                "DueDate$DATE": "2026-11-28T23:00:00.000Z",
+            }]}],
+        )
+        assert out["ok"], out["error"]
+        q = _abra_get(out["calls"][0], "issuedinvoices")
+        assert q == {
+            "select": (
+                "ID,DisplayName,Firm_ID.Name as FirmName,Amount,"
+                "Currency_ID.Code as CurrencyCode,DocDate$DATE,DueDate$DATE"
+            ),
+            "where": "Firm_ID eq '3000000101' and (Amount gt 1000)",
+            "orderby": "DocDate$DATE desc",
+            "take": "3",
+        }
+        assert out["result"] == [{
+            "id": "1130000101", "document_number": "FV-1/2026", "firm_name": "Acme",
+            "total": 8330, "currency": "CZK", "status": None,
+            "date_issued": "2026-11-14T23:00:00.000Z",
+            "date_due": "2026-11-28T23:00:00.000Z",
+        }]
+
+    def test_invoice_status_filter_is_refused_with_guidance(self):
+        out = call("abra", "get_issued_invoices", ["", "paid"], env=ABRA_ENV)
+        assert not out["ok"]
+        assert "no single status field" in out["error"] and "`where`" in out["error"]
+        assert out["calls"] == []
+
+    def test_create_issued_invoice(self):
+        out = call(
+            "abra", "create_issued_invoice",
+            ["3000000101",
+             [{"text": "Consulting", "quantity": 3, "unit_price": 1000.5,
+               "division_id": "2100000101", "vatrate_id": "02100X0000"},
+              {"text": "Travel", "unit_price": 250}],
+             30, "5600000101"],
+            env=ABRA_ENV,
+            responses=[{"status": 201, "headers": {"location": "/data/issuedinvoices/1130000101"},
+                        "body": {"ID": "1130000101", "DisplayName": "FV-7/2026",
+                                 "Amount": 3251.5}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["method"] == "POST"
+        assert c["url"] == f"{_ABRA}/issuedinvoices?select=ID%2CDisplayName%2CAmount"
+        assert c["headers"]["authorization"] == _ABRA_AUTH
+        assert c["headers"]["content-type"] == "application/json"
+        assert c["json"] == {
+            "DocQueue_ID": "5600000101",
+            "Firm_ID": "3000000101",
+            "DueTerm": 30,
+            "Rows": [
+                {"RowType": 1, "Text": "Consulting", "TotalPrice": 3001.5,
+                 "Division_ID": "2100000101", "VATRate_ID": "02100X0000"},
+                {"RowType": 1, "Text": "Travel", "TotalPrice": 250},
+            ],
+        }
+        assert out["result"] == {"id": "1130000101", "document_number": "FV-7/2026",
+                                 "total": 3251.5}
+
+    def test_create_uses_the_default_docqueue_and_cli_json_rows(self):
+        env = {**ABRA_ENV, "TOOL_ABRA_INVOICE_DOCQUEUE_ID": "DQ1"}
+        out = call("abra", "create_issued_invoice",
+                   ["F1", json.dumps([{"text": "A", "unit_price": "10"}])], env=env,
+                   responses=[{"status": 201, "body": {"id": "X"}}])
+        assert out["ok"], out["error"]
+        assert out["calls"][0]["json"]["DocQueue_ID"] == "DQ1"
+        assert out["calls"][0]["json"]["DueTerm"] == 14
+
+    def test_create_without_docqueue_fails_before_network(self):
+        out = call("abra", "create_issued_invoice", ["F1", [{"text": "A", "unit_price": 1}]],
+                   env=ABRA_ENV)
+        assert not out["ok"] and "TOOL_ABRA_INVOICE_DOCQUEUE_ID" in out["error"]
+        assert out["calls"] == []
+
+    def test_get_orders_uses_received_orders(self):
+        out = call(
+            "abra", "get_orders", ["5000000101"], env=ABRA_ENV,
+            responses=[{"status": 200, "body": [{
+                "ID": "O400000101", "DisplayName": "OP-3/2026", "FirmName": "Acme",
+                "Amount": 505, "PMStateCode": "NEW", "DocDate$DATE": "2026-10-01T00:00:00.000Z",
+            }]}],
+        )
+        assert out["ok"], out["error"]
+        q = _abra_get(out["calls"][0], "receivedorders")
+        assert q == {
+            "select": (
+                "ID,DisplayName,Firm_ID.Name as FirmName,Amount,"
+                "PMState_ID.Code as PMStateCode,DocDate$DATE"
+            ),
+            "where": "Firm_ID eq '5000000101'",
+            "orderby": "DocDate$DATE desc",
+            "take": "20",
+        }
+        assert out["result"] == [{
+            "id": "O400000101", "document_number": "OP-3/2026", "firm_name": "Acme",
+            "total": 505, "status": "NEW", "date_created": "2026-10-01T00:00:00.000Z",
+        }]
+
+    def test_get_store_cards_reads_store_subcards(self):
+        out = call(
+            "abra", "get_store_cards", ["Kabel", "2100000101"], env=ABRA_ENV,
+            responses=[{"status": 200, "body": [{
+                "StoreCard_ID": "3100000101", "Code": "K-1", "Name": "Kabel USB-C",
+                "Store_ID": "2100000101", "StoreName": "Hlavní sklad", "Quantity": 42,
+                "Unit": "ks",
+            }]}],
+        )
+        assert out["ok"], out["error"]
+        q = _abra_get(out["calls"][0], "storesubcards")
+        assert q == {
+            "select": (
+                "StoreCard_ID,StoreCard_ID.Code as Code,StoreCard_ID.Name as Name,Store_ID,"
+                "Store_ID.Name as StoreName,Quantity,StoreCard_ID.MainUnitCode as Unit"
+            ),
+            "where": (
+                "Store_ID eq '2100000101' and "
+                "(lower(StoreCard_ID.Name) like '*kabel*' or StoreCard_ID.Code eq 'Kabel')"
+            ),
+            "orderby": "StoreCard_ID.Code",
+            "take": "50",
+        }
+        assert out["result"] == [{
+            "id": "3100000101", "code": "K-1", "name": "Kabel USB-C",
+            "store_id": "2100000101", "store_name": "Hlavní sklad", "quantity": 42,
+            "unit": "ks",
+        }]
+
+    def test_error_body_title_description_and_code(self):
+        out = call(
+            "abra", "get_orders", [], env=ABRA_ENV,
+            responses=[{"status": 500, "body": {
+                "title": "Chyba při importu dokladu",
+                "description": "Chyba v zadání položky Řada skladových dokladů",
+                "error_code": 1520}}],
+        )
+        assert not out["ok"]
+        assert out["error"] == (
+            "ABRA API 500: Chyba při importu dokladu - "
+            "Chyba v zadání položky Řada skladových dokladů (error_code 1520)"
+        )
+
+    def test_unauthorized_error_body(self):
+        out = call("abra", "get_firms", [], env=ABRA_ENV,
+                   responses=[{"status": 401, "body": {"error": "Unauthorized"}}])
+        assert out["error"] == "ABRA API 401: Unauthorized"
+
+    def test_apostrophe_in_a_literal_is_refused(self):
+        out = call("abra", "get_firms", ["O'Neil"], env=ABRA_ENV)
+        assert not out["ok"] and "apostrophe" in out["error"]
+        assert out["calls"] == []
+
+    @pytest.mark.parametrize(
+        "override, needle",
+        [
+            ({"TOOL_ABRA_CONNECTION": ""}, "missing TOOL_ABRA_CONNECTION"),
+            ({"TOOL_ABRA_USERNAME": "a:b"}, "may not contain ':'"),
+            ({"TOOL_ABRA_PASSWORD": "tok;lock"}, "may not contain ';'"),
+        ],
+    )
+    def test_bad_configuration_fails_before_network(self, override, needle):
+        out = call("abra", "get_firms", [], env={**ABRA_ENV, **override})
+        assert not out["ok"] and needle in out["error"]
+        assert out["calls"] == []
+
+    def test_no_legacy_paths_remain(self):
+        from pathlib import Path
+
+        src = (Path(__file__).resolve().parents[1]
+               / "src/sandcastle/engine/tools/connectors/abra.mjs").read_text()
+        for gone in ("}/api/v1", "issued-invoices", "sales-orders", "store-cards", "data.items"):
+            assert gone not in src
+
+    def test_registry_requires_the_connection(self):
+        from sandcastle.engine.tools.registry import TOOL_REGISTRY
+
+        tool = TOOL_REGISTRY["abra"]
+        assert "TOOL_ABRA_CONNECTION" in tool.credential_env_vars
+        assert tool.optional_credential_env_vars == ["TOOL_ABRA_INVOICE_DOCQUEUE_ID"]
+        fn = next(f for f in tool.functions if f.name == "get_issued_invoices")
+        assert list(fn.parameters["properties"]) == ["firm_id", "status", "limit", "where"]
