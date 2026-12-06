@@ -2043,3 +2043,48 @@ class TestSap:
         assert not out["ok"]
         assert "not configured" in out["error"]
         assert out["calls"] == []
+
+
+# ---------------------------------------------------------------------------
+# servicenow - sysparm_query was not URL-encoded (unverified in triage)
+# ---------------------------------------------------------------------------
+
+SN_ENV = {
+    "TOOL_SERVICENOW_INSTANCE": "acme",
+    "TOOL_SERVICENOW_USERNAME": "u",
+    "TOOL_SERVICENOW_PASSWORD": "p",
+}
+
+
+class TestServiceNow:
+    def test_incident_query_is_url_encoded(self):
+        out = call(
+            "servicenow",
+            "get_incidents",
+            ["disk & #1", "2", 5],
+            env=SN_ENV,
+            responses=[
+                {
+                    "status": 200,
+                    "body": {"result": [{"sys_id": "s", "sys_created_on": "2026-12-01 10:00:00"}]},
+                }
+            ],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"].endswith(
+            "/api/now/table/incident?sysparm_limit=5&sysparm_display_value=true"
+            "&sysparm_query=short_descriptionLIKEdisk%20%26%20%231%5Estate%3D2"
+        )
+        assert c["headers"]["authorization"] == "Basic " + base64.b64encode(b"u:p").decode()
+        assert out["result"][0]["created_on"] == "2026-12-01 10:00:00"
+
+    def test_change_request_state_query_is_url_encoded(self):
+        out = call(
+            "servicenow",
+            "get_change_requests",
+            ["-1"],
+            env=SN_ENV,
+            responses=[{"status": 200, "body": {"result": []}}],
+        )
+        assert out["calls"][0]["url"].endswith("&sysparm_query=state%3D-1")
