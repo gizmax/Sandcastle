@@ -1347,3 +1347,102 @@ class TestHubSpot:
             }
         }
         assert d["result"] == {"id": "9", "dealname": "Big"}
+
+
+# ---------------------------------------------------------------------------
+# firecrawl - v1 stops working 2026-12-10; v2 renames crawl options
+# ---------------------------------------------------------------------------
+
+FC_ENV = {"TOOL_FIRECRAWL_API_KEY": "fc-key"}
+
+
+class TestFirecrawlV2:
+    def test_scrape_posts_to_v2(self):
+        out = call(
+            "firecrawl",
+            "scrape",
+            ["https://example.com", json.dumps({"formats": ["markdown"]})],
+            env=FC_ENV,
+            responses=[
+                {
+                    "status": 200,
+                    "body": {"success": True, "data": {"markdown": "# Hi", "metadata": {}}},
+                }
+            ],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://api.firecrawl.dev/v2/scrape"
+        assert c["headers"]["authorization"] == "Bearer fc-key"
+        assert c["json"] == {"url": "https://example.com", "formats": ["markdown"]}
+        assert out["result"]["markdown"] == "# Hi"
+
+    def test_crawl_renames_allow_backward_links_and_drops_max_depth(self):
+        out = call(
+            "firecrawl",
+            "crawl",
+            [
+                "https://example.com",
+                json.dumps({"limit": 10, "allowBackwardLinks": True, "maxDepth": 2}),
+            ],
+            env=FC_ENV,
+            responses=[{"status": 200, "body": {"success": True, "id": "c1", "url": "u"}}],
+        )
+        assert out["ok"], out["error"]
+        c = out["calls"][0]
+        assert c["url"] == "https://api.firecrawl.dev/v2/crawl"
+        assert c["json"] == {"url": "https://example.com", "limit": 10, "crawlEntireDomain": True}
+        assert out["result"]["id"] == "c1"
+        assert "maxDepth" in out["result"]["warnings"][0]
+
+    def test_crawl_status_handles_v2_shapes(self):
+        out = call(
+            "firecrawl",
+            "get_crawl_status",
+            ["c1"],
+            env=FC_ENV,
+            responses=[
+                {
+                    "status": 200,
+                    "body": {
+                        "status": "scraping",
+                        "total": 2,
+                        "completed": 1,
+                        "creditsUsed": 1,
+                        "next": "https://api.firecrawl.dev/v2/crawl/c1?skip=1",
+                        "data": [
+                            {
+                                "markdown": "x",
+                                "metadata": {"url": "https://e.com/a", "title": ["A", "B"]},
+                            }
+                        ],
+                    },
+                }
+            ],
+        )
+        assert out["ok"], out["error"]
+        assert out["calls"][0]["url"] == "https://api.firecrawl.dev/v2/crawl/c1"
+        assert out["result"]["data"] == [{"url": "https://e.com/a", "markdown": "x", "title": "A"}]
+        assert out["result"]["next"].endswith("skip=1")
+
+    def test_map_returns_urls_from_link_objects(self):
+        out = call(
+            "firecrawl",
+            "map",
+            ["https://example.com"],
+            env=FC_ENV,
+            responses=[
+                {
+                    "status": 200,
+                    "body": {
+                        "success": True,
+                        "links": [
+                            {"url": "https://e.com/a", "title": "A"},
+                            {"url": "https://e.com/b"},
+                        ],
+                    },
+                }
+            ],
+        )
+        assert out["calls"][0]["url"] == "https://api.firecrawl.dev/v2/map"
+        assert out["result"] == {"success": True, "links": ["https://e.com/a", "https://e.com/b"]}
