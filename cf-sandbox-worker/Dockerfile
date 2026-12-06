@@ -1,7 +1,7 @@
-FROM docker.io/cloudflare/sandbox:0.1.4
+FROM docker.io/cloudflare/sandbox:0.12.14
 
-ARG CLAUDE_AGENT_SDK_VERSION=0.3.207
-ARG OPENAI_VERSION=6.46.0
+ARG CLAUDE_AGENT_SDK_VERSION=0.3.337
+ARG OPENAI_VERSION=7.71.0
 
 RUN useradd --uid 1000 --create-home runner \
     && mkdir -p /home/user \

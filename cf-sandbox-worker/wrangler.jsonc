@@ -2,6 +2,8 @@
   "name": "sandcastle-sandbox",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-20",
+  // @cloudflare/sandbox 0.12 imports node:path/posix
+  "compatibility_flags": ["nodejs_compat"],
   "containers": [
     {
       "class_name": "Sandbox",
