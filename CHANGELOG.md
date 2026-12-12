@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A crash-resumed run no longer re-fires an effect because a live step
+  answered differently.** Resume replays from the top, and live steps (an http
+  GET, `code`, `classify`, `standard` prompt steps...) used to re-execute: a GET
+  returning a new stock level changed the body of the POST after it, its ledger
+  key with it, and the order was placed twice. `classify` also paid for its
+  model call again and could switch branch. Completed live leaf steps are now
+  recorded in a resume journal (`run_step_journal`, migration `024`) and a
+  resumed execution of the same run replays them through the ordinary
+  completion path. Replay and fork, which mint a new run id, still read fresh.
+  `RESUME_JOURNAL_ENABLED=0` turns it off.
+- **Stuck runs are found while workers are alive.** The sweep ran only at
+  worker startup; it is now also an arq cron job (`STUCK_RUN_SWEEP_SECONDS`,
+  default 60), and a worker heartbeat on the run row (`runs.heartbeat_at`)
+  marks a run orphaned after `RUN_HEARTBEAT_STALE_SECONDS` (300) instead of
+  2 x the job timeout. Where the guarantee stops:
+  `docs/design/049-resume-determinism.md`.
 - **A `sub_workflow` or `delegate` child no longer re-spends when its parent
   resumes.** This closes the known gap 0.46 shipped with in writing. A child
   ran in an effect scope of its own freshly minted `uuid4()` run id, so no
