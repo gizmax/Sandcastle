@@ -60,8 +60,15 @@ parse = [
     "python-docx>=1.0",
     "openpyxl>=3.1",
 ]
+# OCR for scanned PDFs (docs/design/049-ocr.md). This extra holds what Sandcastle's
+# own OCR code needs (page rendering). The engine, PaddleOCR-VL-1.8, is installed
+# next to it because it cannot live in uv.lock without changing core packages:
+# paddlex 3.8 pins PyYAML==6.0.2 and numpy<2.4 (uv's universal lock would apply
+# both to every Python 3.12/3.13 install), and paddlepaddle publishes no CPython
+# 3.14 and no Linux aarch64 wheels on PyPI. Install it with
+#   pip install "paddleocr[doc-parser]>=3.8,<3.9" "paddlepaddle>=3.3.1"
 ocr = [
-    "chandra-ocr>=0.2,<0.3",
+    "pymupdf>=1.26",
 ]
 report = [
     "weasyprint>=68",
@@ -73,9 +80,7 @@ docker = [
     "aiodocker>=0.22",
 ]
 mcp = [
-    # Capped below 2.0: mcp 2.x removed mcp.server.fastmcp (replaced by
-    # mcp.server.mcpserver), which src/sandcastle/mcp_server.py imports.
-    "mcp>=1.24,<2",
+    "mcp>=2.3",
 ]
 security = [
     "cryptography>=43.0",
@@ -97,7 +102,7 @@ payments = [
     "eth-account>=0.13",
 ]
 telemetry = [
-    "sentry-sdk[fastapi]>=2.0",
+    "sentry-sdk>=3.0",
 ]
 otel = [
     "opentelemetry-api>=1.40",
@@ -111,8 +116,8 @@ dev = [
     "hypothesis>=6.0",
     "ruff>=0.8",
     "aiodocker>=0.22",
-    "mcp>=1.24,<2",  # cap: see the mcp extra above
-    "sentry-sdk[fastapi]>=2.0",
+    "mcp>=2.3",
+    "sentry-sdk>=3.0",
     "cryptography>=43.0",
 ]
 

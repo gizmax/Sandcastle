@@ -122,8 +122,9 @@ def test_claude_response_text_skips_thinking_blocks():
 def test_claude_aliases_resolve_to_real_model_ids():
     from sandcastle.engine.providers import claude_api_model_id
 
-    assert claude_api_model_id("sonnet") == "claude-sonnet-5"
-    assert claude_api_model_id("haiku") == "claude-haiku-4-5"
+    assert claude_api_model_id("sonnet") == "claude-sonnet-5-5"
+    assert claude_api_model_id("haiku") == "claude-haiku-5-5"
+    assert claude_api_model_id("opus") == "claude-opus-5-5"
     assert claude_api_model_id("claude-opus-4-6") == "claude-opus-4-6"
 
 
@@ -222,6 +223,23 @@ def test_claude_sampling_reads_dated_and_prefixed_ids():
         assert not _claude_accepts_sampling(model), model
 
 
+def test_current_claude_lineup_gets_no_sampling_parameters():
+    """The ids the registry and alias map now name (2026-12) all reject temperature."""
+    from sandcastle.engine.executor import _claude_accepts_sampling
+    from sandcastle.engine.providers import CLAUDE_MODEL_ALIASES, PROVIDER_REGISTRY
+
+    for model in ("claude-fable-5-2", "claude-mythos-5-2", "claude-fable-5",
+                  "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+                  "anthropic.claude-opus-5-5", "global.anthropic.claude-fable-5-2",
+                  *CLAUDE_MODEL_ALIASES.values()):
+        assert not _claude_accepts_sampling(model), model
+    claude_ids = {
+        info.api_model_id for info in PROVIDER_REGISTRY.values() if info.provider == "claude"
+    }
+    # Haiku 4.5 is the one registry model that still takes sampling parameters.
+    assert {m for m in claude_ids if _claude_accepts_sampling(m)} == {"claude-haiku-4-5"}
+
+
 def test_integer_fields_reject_junk_with_the_field_name():
     import pytest
 
@@ -233,3 +251,21 @@ def test_integer_fields_reject_junk_with_the_field_name():
         parse_yaml_string(_wf("").replace("    type: http\n", "    type: http\n    max_parallel: many\n"))
     with pytest.raises(ValueError, match="max_parallel must be an integer"):
         parse_yaml_string(_wf("").replace("    type: http\n", "    type: http\n    max_parallel: 2.5\n"))
+
+
+def test_claude_refusal_is_named_and_still_a_key_error():
+    import pytest
+
+    from sandcastle.engine.providers import ClaudeRefusal, claude_response_text
+
+    data = {"model": "claude-sonnet-5-5", "content": [], "stop_reason": "refusal",
+            "stop_details": {"type": "refusal", "category": "cyber", "explanation": "Declined."}}
+    with pytest.raises(KeyError) as exc:
+        claude_response_text(data)
+    assert isinstance(exc.value, ClaudeRefusal) and exc.value.category == "cyber"
+    assert "claude-sonnet-5-5" in str(exc.value) and "(cyber)" in str(exc.value)
+    # A null category is a normal value, and partial text is discarded.
+    partial = {"content": [{"type": "text", "text": "half an ans"}], "stop_reason": "refusal",
+               "stop_details": {"type": "refusal", "category": None, "explanation": None}}
+    with pytest.raises(ClaudeRefusal):
+        claude_response_text(partial)

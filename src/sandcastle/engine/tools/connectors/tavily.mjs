@@ -21,8 +21,14 @@ async function api(path, body) {
     const resp = await fetch(`${BASE}${path}`, {
       method: "POST",
       signal,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_key: API_KEY, ...body }),
+      // The API reference documents only "Bearer authentication header in
+      // the form Bearer <token>"; api_key is no longer a body field.
+      // https://docs.tavily.com/documentation/api-reference/endpoint/search
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${API_KEY}`,
+      },
+      body: JSON.stringify(body),
     });
     if (!resp.ok) {
       const text = await resp.text();

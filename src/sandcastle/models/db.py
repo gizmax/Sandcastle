@@ -1192,6 +1192,11 @@ def _build_engine_kwargs(url: str | None = None) -> dict:
             from sqlalchemy.pool import StaticPool
 
             kwargs["poolclass"] = StaticPool
+            # The one connection is shared by every session, so it must not
+            # be reset when a session hands it back: SQLAlchemy 2.1 resets
+            # (rolls back) StaticPool connections on return, which would
+            # silently discard the uncommitted work of concurrent sessions.
+            kwargs["pool_reset_on_return"] = None
     else:
         # PostgreSQL pool tuning for production multi-tenant workloads
         kwargs["pool_size"] = 20

@@ -89,10 +89,10 @@ interface JobSummary {
 
 const MODEL_GROUPS: Array<{ label: string; models: string[] }> = [
   { label: "Claude", models: ["sonnet", "haiku", "opus"] },
-  { label: "OpenAI", models: ["openai/codex", "openai/codex-mini"] },
+  { label: "OpenAI", models: ["openai/gpt-6.2-sol", "openai/gpt-6.1-terra", "openai/gpt-6-luna"] },
   { label: "Mistral (EU)", models: ["mistral/large", "mistral/small", "mistral/codestral"] },
-  { label: "Google", models: ["google/gemini-2.5-pro"] },
-  { label: "MiniMax", models: ["minimax/m2.5"] },
+  { label: "Google", models: ["google/gemini-3.8-flash", "google/gemini-3.1-pro-preview"] },
+  { label: "MiniMax", models: ["minimax/m4", "minimax/m3.1-flash"] },
   {
     label: "Local (free)",
     models: [

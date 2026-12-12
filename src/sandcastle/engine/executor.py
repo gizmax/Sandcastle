@@ -35,7 +35,11 @@ from sandcastle.engine.dag import (
 from sandcastle.engine.events import event_bus
 from sandcastle.engine.http_transport import build_pinned_transport as _build_pinned_transport
 from sandcastle.engine.payments import PaymentRefused as _PaymentRefused
-from sandcastle.engine.providers import claude_api_model_id, claude_response_text
+from sandcastle.engine.providers import (
+    ClaudeRefusal,
+    claude_api_model_id,
+    claude_response_text,
+)
 from sandcastle.engine.sandshore import (
     SandshoreError,
     SandshoreRuntime,
@@ -3769,6 +3773,22 @@ async def _execute_llm_step(
             duration_seconds=duration,
             status="completed",
         )
+    except ClaudeRefusal as e:
+        # Deterministic: the same model declines the same request again, so a
+        # retry only burns the retry budget.
+        return StepResult(
+            step_id=step.id,
+            status="failed",
+            error=str(e),
+            cost_usd=_safe_cost(
+                e.usage.get("input_tokens", 0),
+                e.usage.get("output_tokens", 0),
+                model_info.input_price_per_m,
+                model_info.output_price_per_m,
+            ) if e.billed else 0.0,
+            duration_seconds=time.monotonic() - started_at,
+            retryable=False,
+        )
     except Exception as e:
         duration = time.monotonic() - started_at
         return StepResult(
@@ -5263,8 +5283,15 @@ _managed_env_cache: dict[str, str] = {}     # cache_key -> environment_id
 # managed-agent steps. Unknown models fall back to Sonnet 4.6 rates and the
 # warning is suppressed after the first occurrence per process per model.
 _AGENT_MODEL_PRICING: dict[str, tuple[float, float]] = {
+    # https://platform.claude.com/docs/en/about-claude/pricing (read 2026-12-06)
+    "claude-fable-5-2": (8.0, 40.0),
+    "claude-fable-5-1": (10.0, 50.0),
+    "claude-fable-5": (10.0, 50.0),
+    "claude-opus-5-5": (4.0, 20.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-haiku-5-5": (0.10, 0.50),  # up to 100K-token prompts
     "claude-opus-5": (5.0, 25.0),
-    "claude-sonnet-5": (3.0, 15.0),
+    "claude-sonnet-5": (2.0, 10.0),
     "claude-opus-4-8": (5.0, 25.0),
     "claude-opus-4-7": (5.0, 25.0),
     "claude-opus-4-6": (5.0, 25.0),
@@ -6420,7 +6447,10 @@ async def _execute_parse_step(
     try:
         from sandcastle.engine.docparse import parse_document
 
-        result = parse_document(
+        # OCR runs a vision model for seconds to minutes per page; keep it off
+        # the event loop so the API and other runs stay responsive.
+        result = await asyncio.to_thread(
+            parse_document,
             path=file_path,
             output_format=cfg.output,
             pages=cfg.pages,
@@ -6512,17 +6542,9 @@ async def _execute_report_step(
     _enforce_data_residency(model_info)
     api_key = get_api_key(model_info)
 
-    _CLAUDE_MODEL_ALIASES = {
-        "sonnet": "claude-sonnet-4-6",
-        "haiku": "claude-haiku-4-5",
-        "opus": "claude-opus-4-7",
-    }
-
     try:
         if model_info.provider == "claude":
-            api_model = _CLAUDE_MODEL_ALIASES.get(
-                model_info.api_model_id, model_info.api_model_id
-            )
+            api_model = claude_api_model_id(model_info.api_model_id)
             async with httpx.AsyncClient(timeout=step.timeout) as client:
                 resp = await client.post(
                     "https://api.anthropic.com/v1/messages",
@@ -9556,6 +9578,28 @@ async def _browser_computer_use_mode(
 
     last_result = None
 
+    # The computer tool version (and whether a beta header is needed) depends
+    # on the model: the 5.5 generation accepts only the stable toolset.
+    from sandcastle.engine.computer_use import (
+        computer_action,
+        computer_tool_result,
+        computer_tool_spec,
+    )
+
+    cu_model = claude_api_model_id(model_info.api_model_id)
+    computer_tool, cu_beta = computer_tool_spec(
+        cu_model, cfg.viewport_width, cfg.viewport_height
+    )
+    if computer_tool.get("name") == "computer":
+        computer_tool["display_number"] = 1
+    cu_headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    if cu_beta:
+        cu_headers["anthropic-beta"] = cu_beta
+
     while time.monotonic() < deadline and action_count < max_actions:
         iteration += 1
         # Call Claude with computer_use tool
@@ -9563,14 +9607,9 @@ async def _browser_computer_use_mode(
             async with httpx.AsyncClient(timeout=60) as client:
                 resp = await client.post(
                     "https://api.anthropic.com/v1/messages",
-                    headers={
-                        "x-api-key": api_key,
-                        "anthropic-version": "2023-06-01",
-                        "anthropic-beta": "computer-use-2025-01-24",
-                        "content-type": "application/json",
-                    },
+                    headers=cu_headers,
                     json={
-                        "model": claude_api_model_id(model_info.api_model_id),
+                        "model": cu_model,
                         "max_tokens": 4096,
                         "system": (
                             "You are a browser automation agent. Use the "
@@ -9578,15 +9617,7 @@ async def _browser_computer_use_mode(
                             "When the task is complete, respond with a "
                             "text block containing ONLY the result."
                         ),
-                        "tools": [
-                            {
-                                "type": "computer_20250124",
-                                "name": "computer",
-                                "display_width_px": cfg.viewport_width,
-                                "display_height_px": cfg.viewport_height,
-                                "display_number": 1,
-                            }
-                        ],
+                        "tools": [computer_tool],
                         "messages": messages,
                     },
                 )
@@ -9665,11 +9696,11 @@ async def _browser_computer_use_mode(
         tool_results = []
 
         for block in content_blocks:
-            if block.get("type") != "tool_use":
+            parsed_action = computer_action(block)
+            if parsed_action is None:
                 continue
 
-            tool_input = block.get("input", {})
-            action_type = tool_input.get("action", "")
+            action_type, tool_input = parsed_action
             action_count += 1
 
             action_script = _build_computer_use_action_script(
@@ -9728,13 +9759,7 @@ async def _browser_computer_use_mode(
                     }
                 )
 
-            tool_results.append(
-                {
-                    "type": "tool_result",
-                    "tool_use_id": block["id"],
-                    "content": tool_result_content,
-                }
-            )
+            tool_results.append(computer_tool_result(block, tool_result_content))
 
         messages.append(
             {

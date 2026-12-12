@@ -589,7 +589,9 @@ steps:
     ("model", "provider", "response_data"),
     [
         (
-            "haiku",
+            # Haiku 4.5 still takes temperature; the "haiku" alias now resolves
+            # to Haiku 5.5, which rejects it (covered in test_http_feed_parse).
+            "claude-haiku-4-5",
             "claude",
             {
                 "content": [{"text": "Anthropic response"}],
@@ -659,3 +661,60 @@ steps:
     payload = client.post.call_args.kwargs["json"]
     assert payload["temperature"] == pytest.approx(0.1)
     assert payload["max_tokens"] == 8192
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("category", "expected_cost"),
+    [("cyber", 0.0), ("bio", pytest.approx(412 / 1_000_000))],
+)
+async def test_llm_step_claude_refusal_fails_without_retry(category, expected_cost):
+    """A classifier refusal is HTTP 200; it must fail the step, name the reason,
+    not be retried, and cost money only in the categories Anthropic bills."""
+    from sandcastle.engine.executor import _is_retryable_step_failure
+
+    workflow = parse_yaml_string(
+        """
+name: llm-refusal
+steps:
+  - id: ask
+    type: llm
+    model: sonnet
+    prompt: Do the thing
+"""
+    )
+    model_info = SimpleNamespace(
+        provider="claude",
+        api_model_id="claude-sonnet-5-5",
+        input_price_per_m=1.0,
+        output_price_per_m=1.0,
+    )
+    response = MagicMock()
+    response.status_code = 200
+    response.raise_for_status = MagicMock()
+    response.json.return_value = {
+        "model": "claude-sonnet-5-5",
+        "content": [],
+        "stop_reason": "refusal",
+        "stop_details": {"type": "refusal", "category": category, "explanation": "Declined."},
+        "usage": {"input_tokens": 412, "output_tokens": 0},
+    }
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.__aexit__.return_value = False
+    client.post.return_value = response
+
+    with (
+        patch("sandcastle.engine.providers.resolve_model", return_value=model_info),
+        patch("sandcastle.engine.providers.maybe_spark_nim_route", side_effect=lambda value: value),
+        patch("sandcastle.engine.providers.get_api_key", return_value="test-key"),
+        patch("httpx.AsyncClient", return_value=client),
+    ):
+        result = await _execute_llm_step(
+            workflow.get_step("ask"), RunContext(run_id="run-refusal", input={}), MagicMock()
+        )
+
+    assert result.status == "failed"
+    assert f"({category})" in result.error and "declined" in result.error
+    assert result.retryable is False and not _is_retryable_step_failure(result)
+    assert result.cost_usd == expected_cost

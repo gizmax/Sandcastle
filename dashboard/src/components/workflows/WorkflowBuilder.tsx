@@ -37,7 +37,7 @@ import { ErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { PaletteItem } from "@/components/workflows/PaletteItem";
 import { getNextStepSuggestions } from "@/components/workflows/nextStepSuggestions";
 import { getStepMeta } from "@/lib/builder/stepMetadata";
-import jsYaml from "js-yaml";
+import * as jsYaml from "js-yaml";
 
 /** localStorage key persisting the palette "Learn mode" toggle. */
 const LEARN_MODE_KEY = "sandcastle-builder-learn";
@@ -74,7 +74,7 @@ const DEFAULT_AGENT_CONFIG: AgentStepConfig = { template: "", runtime: "auto", m
 function yamlScalar(value: string): string {
   return jsYaml.dump(value, {
     forceQuotes: true,
-    quotingType: '"',
+    quoteStyle: "double",
     lineWidth: -1,
     noRefs: true,
   }).trimEnd();
@@ -1204,14 +1204,14 @@ export function WorkflowBuilder({ onSave, onRun, initialWorkflow }: WorkflowBuil
                 <option value="haiku">Haiku</option>
               </optgroup>
               <optgroup label="OpenAI">
-                <option value="openai/codex-mini">Codex Mini</option>
-                <option value="openai/codex">Codex</option>
+                <option value="openai/gpt-6.1-terra">GPT-6.1 Terra</option>
+                <option value="openai/gpt-6.2-sol">GPT-6.2 Sol</option>
               </optgroup>
               <optgroup label="MiniMax">
-                <option value="minimax/m2.5">MiniMax M2.5</option>
+                <option value="minimax/m4">MiniMax M4</option>
               </optgroup>
               <optgroup label="Google">
-                <option value="google/gemini-2.5-pro">Gemini 2.5 Pro</option>
+                <option value="google/gemini-3.8-flash">Gemini 3.8 Flash</option>
               </optgroup>
             </select>
           </div>

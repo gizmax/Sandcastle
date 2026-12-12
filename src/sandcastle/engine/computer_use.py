@@ -20,8 +20,9 @@ exist to make those requirements easy to satisfy from workflow code.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 ToolName = Literal["bash", "text_editor", "computer"]
 
@@ -34,18 +35,97 @@ MAX_DISPLAY_WIDTH_PX = 2576  # Opus 4.7 upper bound.
 BETA_HEADER_2025_11_24 = "computer-use-2025-11-24"
 BETA_HEADER_2025_01_24 = "computer-use-2025-01-24"
 
-# Models that use the newer 2025-11-24 beta header.
+# Tool versions, per
+# https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool
+# (read 2026-12-06). Claude Fable 5.2 / Mythos 5.2 and the 5.5 generation take
+# only the stable ``computer_toolset_20260801`` (no beta header) on the Claude
+# API and answer any other computer tool version with a 400. Sonnet 4.5 and
+# Haiku 4.5 take ``computer_20250124``; every other model from Opus 4.5 to
+# Fable 5.1 takes the beta ``computer_20251124``.
+COMPUTER_TOOLSET = "computer_toolset_20260801"
+COMPUTER_TOOL_2025_11_24 = "computer_20251124"
+COMPUTER_TOOL_2025_01_24 = "computer_20250124"
+
+# Searched, not anchored: dated, Bedrock and Vertex ids carry a prefix/suffix.
+_TOOLSET_MODEL_RE = re.compile(
+    r"claude-(?:fable|mythos)-5-2|claude-(?:opus|sonnet|haiku)-5-5"
+)
+_OLD_TOOL_MODEL_RE = re.compile(r"claude-(?:sonnet|haiku)-4-5")
+
+# Kept for callers that import them: exact ids on each beta header.
 _NEW_BETA_MODELS = {
     "claude-opus-4-7",
     "claude-sonnet-4-6",
+    "claude-opus-4-5",
+}
+_OLD_BETA_MODELS = {
+    "claude-sonnet-4-5",
     "claude-haiku-4-5",
 }
 
-# Older Sonnet / Opus generations still on the 2025-01-24 header.
-_OLD_BETA_MODELS = {
-    "claude-sonnet-4-5",
-    "claude-opus-4-5",
-}
+
+def uses_computer_toolset(model: str) -> bool:
+    """True when *model* accepts only ``computer_toolset_20260801``."""
+    return bool(_TOOLSET_MODEL_RE.search(model or ""))
+
+
+def computer_tool_spec(
+    model: str, display_width_px: int, display_height_px: int
+) -> tuple[dict[str, Any], str | None]:
+    """Return ``(tool definition, anthropic-beta header or None)`` for *model*.
+
+    The toolset takes no display size and no beta header; screenshots must
+    then fit the model's image limits themselves (the API does not downscale).
+    """
+    if uses_computer_toolset(model):
+        return {"type": COMPUTER_TOOLSET}, None
+    if _OLD_TOOL_MODEL_RE.search(model or ""):
+        tool_type, header = COMPUTER_TOOL_2025_01_24, BETA_HEADER_2025_01_24
+    else:
+        tool_type, header = COMPUTER_TOOL_2025_11_24, BETA_HEADER_2025_11_24
+    return (
+        {
+            "type": tool_type,
+            "name": "computer",
+            "display_width_px": display_width_px,
+            "display_height_px": display_height_px,
+        },
+        header,
+    )
+
+
+def computer_action(block: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """Return ``(action, input)`` for a computer ``tool_use`` block, else None.
+
+    Toolset members arrive as ``name=<action>, toolset_name="computer"`` with
+    no ``action`` field; the beta tools as ``name="computer"`` with
+    ``input.action``. Both map to the same action names and input fields.
+    """
+    if block.get("type") != "tool_use":
+        return None
+    raw = block.get("input") or {}
+    tool_input = raw if isinstance(raw, dict) else {}
+    if block.get("toolset_name") == "computer":
+        return str(block.get("name") or ""), tool_input
+    if block.get("name") == "computer":
+        return str(tool_input.get("action") or ""), tool_input
+    return None
+
+
+def computer_tool_result(
+    block: dict[str, Any], content: Any, *, is_error: bool = False
+) -> dict[str, Any]:
+    """Build the ``tool_result`` for *block*; toolset member results echo ``toolset_name``."""
+    result: dict[str, Any] = {
+        "type": "tool_result",
+        "tool_use_id": block.get("id"),
+        "content": content,
+    }
+    if block.get("toolset_name"):
+        result["toolset_name"] = block["toolset_name"]
+    if is_error:
+        result["is_error"] = True
+    return result
 
 
 SAFETY_CHECKLIST: list[str] = [
@@ -123,18 +203,15 @@ def build_tool_definitions(config: ComputerUseConfig) -> list[dict]:
         if tool == "bash":
             definitions.append({"type": "bash_20250124", "name": "bash"})
         elif tool == "text_editor":
+            # text_editor_20250124 is for pre-Claude-4 models only.
             definitions.append(
-                {"type": "text_editor_20250124", "name": "str_replace_editor"}
+                {"type": "text_editor_20250728", "name": "str_replace_based_edit_tool"}
             )
         elif tool == "computer":
-            definitions.append(
-                {
-                    "type": "computer_20251124",
-                    "name": "computer",
-                    "display_width_px": config.display_width_px,
-                    "display_height_px": config.display_height_px,
-                }
+            definition, _ = computer_tool_spec(
+                config.model, config.display_width_px, config.display_height_px
             )
+            definitions.append(definition)
         else:  # pragma: no cover - guarded by Literal typing.
             raise ComputerUseError(f"Unknown tool: {tool}")
 
@@ -144,18 +221,13 @@ def build_tool_definitions(config: ComputerUseConfig) -> list[dict]:
 def build_beta_header(model: str) -> str:
     """Return the Computer Use beta header string for ``model``.
 
-    Opus 4.7, Sonnet 4.6 and Haiku 4.5 use the newer ``computer-use-2025-11-24``
-    header. Older Sonnet 4.5 / Opus 4.5 generations remain on the
-    ``computer-use-2025-01-24`` header.
+    Sonnet 4.5 and Haiku 4.5 use ``computer-use-2025-01-24``; Opus 4.5 through
+    Fable 5.1 use ``computer-use-2025-11-24``. Models on the stable
+    ``computer_toolset_20260801`` need no header and get ``""``.
     """
 
-    if model in _NEW_BETA_MODELS:
-        return BETA_HEADER_2025_11_24
-    if model in _OLD_BETA_MODELS:
-        return BETA_HEADER_2025_01_24
-
-    # Default: assume the newer header for unknown / future model ids.
-    return BETA_HEADER_2025_11_24
+    _, header = computer_tool_spec(model, 0, 0)
+    return header or ""
 
 
 def should_pause_for_approval(
@@ -175,7 +247,10 @@ def should_pause_for_approval(
     name = tool_use.get("name") or ""
     action = ""
     raw_input = tool_use.get("input") or {}
-    if isinstance(raw_input, dict):
+    if tool_use.get("toolset_name"):
+        # Toolset member: the tool name is the action (computer.left_click).
+        name, action = str(tool_use["toolset_name"]), name
+    elif isinstance(raw_input, dict):
         action = str(raw_input.get("action") or "")
 
     candidates = {name}
@@ -204,6 +279,10 @@ __all__ = [
     "SAFETY_CHECKLIST",
     "build_beta_header",
     "build_tool_definitions",
+    "computer_action",
+    "computer_tool_result",
+    "computer_tool_spec",
+    "uses_computer_toolset",
     "print_safety_checklist",
     "should_pause_for_approval",
     "validate_config",

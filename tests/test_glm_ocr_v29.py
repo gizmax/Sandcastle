@@ -200,7 +200,7 @@ class TestParseWithGlmOcr:
         mock_httpx = MagicMock()
         mock_httpx.post.return_value = mock_response
 
-        with patch.dict(sys.modules, {"fitz": mock_fitz, "httpx": mock_httpx}):
+        with patch.dict(sys.modules, {"pymupdf": mock_fitz, "httpx": mock_httpx}):
             result = _parse_with_glm_ocr(str(pdf_file), "markdown")
 
         assert result.pages == 2
@@ -226,7 +226,7 @@ class TestParseWithGlmOcr:
         mock_httpx = MagicMock()
         mock_httpx.post.return_value = mock_response
 
-        with patch.dict(sys.modules, {"fitz": mock_fitz, "httpx": mock_httpx}):
+        with patch.dict(sys.modules, {"pymupdf": mock_fitz, "httpx": mock_httpx}):
             result = _parse_with_glm_ocr(str(pdf_file), "text")
 
         assert result.format == "text"
@@ -248,7 +248,7 @@ class TestParseWithGlmOcr:
         mock_fitz = MagicMock()
         mock_fitz.open.return_value = mock_doc
 
-        with patch.dict(sys.modules, {"fitz": mock_fitz}):
+        with patch.dict(sys.modules, {"pymupdf": mock_fitz}):
             result = _parse_with_glm_ocr(str(pdf_file), "markdown")
 
         assert result.pages == 0
@@ -272,7 +272,7 @@ class TestParseWithGlmOcr:
         mock_httpx = MagicMock()
         mock_httpx.post.return_value = mock_response
 
-        with patch.dict(sys.modules, {"fitz": mock_fitz, "httpx": mock_httpx}):
+        with patch.dict(sys.modules, {"pymupdf": mock_fitz, "httpx": mock_httpx}):
             result = _parse_with_glm_ocr(str(pdf_file), "markdown", pages="1-3")
 
         # Pages "1-3" should produce 3 pages (0-indexed: 0, 1, 2)
@@ -295,7 +295,7 @@ class TestParseWithGlmOcr:
         mock_httpx = MagicMock()
         mock_httpx.post.return_value = mock_response
 
-        with patch.dict(sys.modules, {"fitz": mock_fitz, "httpx": mock_httpx}):
+        with patch.dict(sys.modules, {"pymupdf": mock_fitz, "httpx": mock_httpx}):
             result = _parse_with_glm_ocr(str(pdf_file), "markdown")
 
         # Should still return a result, just with empty text for failed pages
@@ -324,7 +324,7 @@ class TestParseWithGlmOcr:
         mock_httpx = MagicMock()
         mock_httpx.post.side_effect = make_response
 
-        with patch.dict(sys.modules, {"fitz": mock_fitz, "httpx": mock_httpx}):
+        with patch.dict(sys.modules, {"pymupdf": mock_fitz, "httpx": mock_httpx}):
             result = _parse_with_glm_ocr(str(pdf_file), "markdown")
 
         assert "\n\n---\n\n" in result.text
@@ -361,7 +361,7 @@ class TestPdfToImages:
         mock_fitz = MagicMock()
         mock_fitz.open.return_value = mock_doc
 
-        with patch.dict(sys.modules, {"fitz": mock_fitz}):
+        with patch.dict(sys.modules, {"pymupdf": mock_fitz}):
             images = _pdf_to_images(str(pdf_file))
 
         assert len(images) == 3
@@ -389,7 +389,7 @@ class TestPdfToImages:
         mock_fitz = MagicMock()
         mock_fitz.open.return_value = mock_doc
 
-        with patch.dict(sys.modules, {"fitz": mock_fitz}):
+        with patch.dict(sys.modules, {"pymupdf": mock_fitz}):
             images = _pdf_to_images(str(pdf_file), pages="2-3")
 
         # Pages "2-3" = 0-indexed [1, 2] = 2 images
@@ -415,7 +415,7 @@ class TestPdfToImages:
         mock_fitz = MagicMock()
         mock_fitz.open.return_value = mock_doc
 
-        with patch.dict(sys.modules, {"fitz": mock_fitz}):
+        with patch.dict(sys.modules, {"pymupdf": mock_fitz}):
             _pdf_to_images(str(pdf_file))
 
         mock_page.get_pixmap.assert_called_once_with(dpi=300)

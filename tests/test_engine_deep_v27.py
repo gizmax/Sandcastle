@@ -591,15 +591,15 @@ class TestDocparse:
 
         try:
             import sys
-            original_fitz = sys.modules.get("fitz")
-            sys.modules["fitz"] = mock_fitz
+            original_fitz = sys.modules.get("pymupdf")
+            sys.modules["pymupdf"] = mock_fitz
             try:
                 result = parse_document(path, output_format="text")
             finally:
                 if original_fitz is not None:
-                    sys.modules["fitz"] = original_fitz
+                    sys.modules["pymupdf"] = original_fitz
                 else:
-                    sys.modules.pop("fitz", None)
+                    sys.modules.pop("pymupdf", None)
 
             assert "Hello from PDF" in result.text
             assert result.metadata["content_type"] == "application/pdf"
@@ -657,15 +657,15 @@ class TestDocparse:
         mock_fitz.open.return_value = mock_doc
 
         import sys
-        original_fitz = sys.modules.get("fitz")
-        sys.modules["fitz"] = mock_fitz
+        original_fitz = sys.modules.get("pymupdf")
+        sys.modules["pymupdf"] = mock_fitz
         try:
             result = screenshot_page("/fake/path.pdf", page=1, dpi=150)
         finally:
             if original_fitz is not None:
-                sys.modules["fitz"] = original_fitz
+                sys.modules["pymupdf"] = original_fitz
             else:
-                sys.modules.pop("fitz", None)
+                sys.modules.pop("pymupdf", None)
 
         assert isinstance(result, bytes)
         assert result.startswith(b"\x89PNG")
@@ -680,16 +680,16 @@ class TestDocparse:
         mock_fitz.open.return_value = mock_doc
 
         import sys
-        original_fitz = sys.modules.get("fitz")
-        sys.modules["fitz"] = mock_fitz
+        original_fitz = sys.modules.get("pymupdf")
+        sys.modules["pymupdf"] = mock_fitz
         try:
             with pytest.raises(ValueError, match="out of range"):
                 screenshot_page("/fake/path.pdf", page=5)
         finally:
             if original_fitz is not None:
-                sys.modules["fitz"] = original_fitz
+                sys.modules["pymupdf"] = original_fitz
             else:
-                sys.modules.pop("fitz", None)
+                sys.modules.pop("pymupdf", None)
 
 
 # ===========================================================================

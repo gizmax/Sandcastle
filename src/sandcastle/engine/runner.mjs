@@ -2,8 +2,9 @@
  * Sandcastle runner - executes Claude Agent SDK inside E2B sandbox.
  * Reads request from SANDCASTLE_REQUEST env var, streams JSON events to stdout.
  *
- * Tracks token usage from assistant messages and calculates cost using
- * MODEL_INPUT_PRICE / MODEL_OUTPUT_PRICE env vars (USD per 1M tokens).
+ * Reads token usage from the result message (falling back to per-step input
+ * tokens) and calculates cost using MODEL_INPUT_PRICE / MODEL_OUTPUT_PRICE
+ * env vars (USD per 1M tokens).
  */
 import { query } from "@anthropic-ai/claude-agent-sdk";
 
@@ -65,12 +66,45 @@ const outputPrice = parseFloat(process.env.MODEL_OUTPUT_PRICE || "0") / 1_000_00
 let totalInputTokens = 0;
 let totalOutputTokens = 0;
 
+// Token accounting follows https://code.claude.com/docs/en/agent-sdk/cost-tracking
+// - An assistant message's usage.output_tokens is the placeholder the API
+//   reported at message_start, not the final count, so it is never summed.
+// - The result message carries the cumulative totals; modelUsage covers the
+//   whole tree (subagents included), usage only the top-level loop.
+// - Per-step input tokens (counted once per API message id, main loop only)
+//   are kept as the fallback for a result whose totals are zeroed (session
+//   crash); output tokens cannot be recovered from per-step usage.
+const countedMessageIds = new Set();
+
 function trackUsage(message) {
-    // SDKAssistantMessage has message.message.usage with input_tokens/output_tokens
+    if (message.parent_tool_use_id) return;
     const usage = message.message?.usage;
     if (!usage) return;
+    const id = message.message?.id;
+    if (id) {
+        if (countedMessageIds.has(id)) return;
+        countedMessageIds.add(id);
+    }
     totalInputTokens += usage.input_tokens || 0;
-    totalOutputTokens += usage.output_tokens || 0;
+}
+
+function applyResultUsage(result) {
+    let input = 0;
+    let output = 0;
+    const perModel = Object.values(result.modelUsage || {});
+    if (perModel.length > 0) {
+        for (const m of perModel) {
+            input += m?.inputTokens || 0;
+            output += m?.outputTokens || 0;
+        }
+    } else if (result.usage) {
+        input = result.usage.input_tokens || 0;
+        output = result.usage.output_tokens || 0;
+    }
+    if (input > 0 || output > 0) {
+        totalInputTokens = input;
+        totalOutputTokens = output;
+    }
 }
 
 function totalCost() {
@@ -96,6 +130,7 @@ try {
         }
 
         if (message.type === "result") {
+            applyResultUsage(message);
             // Override cost with our own calculation based on registry pricing
             const cost = totalCost();
             const patched = {

@@ -9,9 +9,11 @@ description: Search the live web for what's said about your brand, compare it to
 default_model: sonnet
 default_max_turns: 8
 default_timeout: 300
-# Live web search. `websearch` is keyless/free (DuckDuckGo + Jina Reader; optional
-# TOOL_JINA_API_KEY upgrades quality); Tavily is an optional paid fallback. Needs a
-# tool-capable (cloud) model - local models without tool use skip search and degrade.
+# Live web search. `websearch` is keyless/free but best-effort: it scrapes DuckDuckGo's
+# undocumented results page through Jina Reader and errors out when that breaks
+# (optional TOOL_JINA_API_KEY upgrades quality). Tavily (TOOL_TAVILY_API_KEY) is the
+# supported search API here. Needs a tool-capable (cloud) model - local models without
+# tool use skip search and degrade.
 default_tools: [websearch, tavily]
 
 input_schema:

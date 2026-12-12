@@ -83,7 +83,7 @@ PROVIDER_API_URLS = {
     "mistral": "api.mistral.ai",
     "openai": "api.openai.com",
     "google": "openrouter.ai",
-    "minimax": "api.minimaxi.chat",
+    "minimax": "api.minimax.io",
     "ollama": "localhost:11434",
     "omlx": "localhost:8080",
 }

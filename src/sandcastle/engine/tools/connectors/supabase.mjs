@@ -3,11 +3,30 @@
  * Dual-mode: importable functions + CLI dispatch.
  *
  * Credentials: TOOL_SUPABASE_URL, TOOL_SUPABASE_SERVICE_KEY
+ *   TOOL_SUPABASE_SERVICE_KEY may be a secret key (sb_secret_...) or a legacy
+ *   service_role JWT; the auth headers are chosen from its form.
  */
 
 const URL = process.env.TOOL_SUPABASE_URL || "";
 const KEY = process.env.TOOL_SUPABASE_SERVICE_KEY || "";
 const TIMEOUT = 30_000;
+
+/**
+ * Legacy anon/service_role keys are JWTs and go in both `apikey` and
+ * `Authorization: Bearer`. The new sb_publishable_/sb_secret_ keys are not
+ * JWTs: "Send publishable and secret keys on the apikey header, not on
+ * Authorization: Bearer" - as a bearer they fail JWT verification.
+ * https://supabase.com/docs/guides/api/api-keys
+ */
+export function isJwt(key) {
+  return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$/.test(key);
+}
+
+function authHeaders() {
+  const h = { "apikey": KEY };
+  if (isJwt(KEY)) h["Authorization"] = `Bearer ${KEY}`;
+  return h;
+}
 
 function makeSignal() {
   const controller = new AbortController();
@@ -22,8 +41,7 @@ async function rest(path, method = "GET", headers = {}, body = null) {
       method,
       signal,
       headers: {
-        "apikey": KEY,
-        "Authorization": `Bearer ${KEY}`,
+        ...authHeaders(),
         "Content-Type": "application/json",
         ...headers,
       },
@@ -48,8 +66,7 @@ async function storageApi(path, method = "POST", body = null, extraHeaders = {})
       method,
       signal,
       headers: {
-        "apikey": KEY,
-        "Authorization": `Bearer ${KEY}`,
+        ...authHeaders(),
         ...extraHeaders,
       },
     };

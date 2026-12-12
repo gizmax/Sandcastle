@@ -28,17 +28,22 @@ concurrency:
 
 jobs:
   python:
-    name: Python tests
+    name: Python tests (${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 is the floor in requires-python; 3.14 is what the image runs.
+        python-version: ["3.12", "3.14"]
     # ~17k tests run in ~13.5 min plus dashboard build and dependency install;
     # 20 min leaves headroom over the total setup + run time.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
 
@@ -48,9 +53,21 @@ jobs:
           npm ci
           npm run build
 
-      - uses: actions/setup-python@v5
+      # The runner tests drive runner.mjs / runner-openai.mjs against local
+      # stub servers with the exact SDK versions Dockerfile.runner installs
+      # (root package.json pins them; tests/test_runner_pins.py keeps the two
+      # in step). Without this they skip.
+      - name: Install runner SDKs
+        run: npm ci --no-audit --no-fund
+
+      - name: Runner tests (Node)
+        env:
+          SANDCASTLE_RUNNER_NODE_MODULES: ${{ github.workspace }}/node_modules
+        run: npm run test:runners
+
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           cache: pip
 
       - name: Install package + test extras
@@ -81,6 +98,8 @@ jobs:
         run: ruff check src/
 
       - name: Run pytest
+        env:
+          SANDCASTLE_RUNNER_NODE_MODULES: ${{ github.workspace }}/node_modules
         run: |
           python -m pytest tests/ -q --tb=line --timeout=60
 
@@ -89,12 +108,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       - name: Build application image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile
@@ -104,7 +123,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=sandcastle-main
 
       - name: Build sandbox runner image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile.runner
@@ -114,7 +133,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=sandcastle-runner
 
       - name: Build E2B sandbox image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: e2b.Dockerfile
@@ -166,9 +185,9 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://sandcastle:sandcastle@localhost:5432/sandcastle
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -207,11 +226,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
 
@@ -241,11 +260,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
 
       # The engine ships 67 .mjs files that nothing imported in CI. gmail.mjs
       # shipped in 0.43.0 and 0.43.1 importing a non-existent export from
@@ -310,11 +329,11 @@ jobs:
       run:
         working-directory: cf-sandbox-worker
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: cf-sandbox-worker/package-lock.json
 

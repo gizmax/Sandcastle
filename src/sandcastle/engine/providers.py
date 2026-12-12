@@ -34,69 +34,134 @@ class ModelInfo:
 
 
 PROVIDER_REGISTRY: dict[str, ModelInfo] = {
-    # Claude models (bare names for backward compatibility)
+    # Claude models (bare names for backward compatibility). The runner gets
+    # the bare alias; direct API calls resolve it via CLAUDE_MODEL_ALIASES to
+    # the current model of each tier, so the price here is that model's.
+    # Prices: https://platform.claude.com/docs/en/about-claude/pricing (2026-12-06).
     "sonnet": ModelInfo(
         "claude", "sonnet", "runner.mjs",
-        "ANTHROPIC_API_KEY", None, 3.0, 15.0, region="us",
+        "ANTHROPIC_API_KEY", None, 2.0, 10.0, region="us",
     ),
     "opus": ModelInfo(
         "claude", "opus", "runner.mjs",
-        "ANTHROPIC_API_KEY", None, 5.0, 25.0, region="us",
+        "ANTHROPIC_API_KEY", None, 4.0, 20.0, region="us",
     ),
     "haiku": ModelInfo(
+        # Haiku 5.5 base rate for prompts up to 100K tokens ($0.50 / $2.50 above).
         "claude", "haiku", "runner.mjs",
-        "ANTHROPIC_API_KEY", None, 1.0, 5.0, region="us",
+        "ANTHROPIC_API_KEY", None, 0.10, 0.50, region="us",
     ),
-    # Claude 5 family, addressable by exact ID. The bare aliases above resolve
-    # to the current model of each tier (see _CLAUDE_MODEL_ALIASES); pin one of
+    # Claude models addressable by exact ID. The bare aliases above resolve
+    # to the current model of each tier (see CLAUDE_MODEL_ALIASES); pin one of
     # these when a workflow must not move when the alias does.
+    "claude/fable-5.2": ModelInfo(
+        "claude", "claude-fable-5-2", "runner.mjs",
+        "ANTHROPIC_API_KEY", None, 8.0, 40.0, region="us",
+    ),
+    "claude/opus-5.5": ModelInfo(
+        "claude", "claude-opus-5-5", "runner.mjs",
+        "ANTHROPIC_API_KEY", None, 4.0, 20.0, region="us",
+    ),
+    "claude/sonnet-5.5": ModelInfo(
+        "claude", "claude-sonnet-5-5", "runner.mjs",
+        "ANTHROPIC_API_KEY", None, 2.0, 10.0, region="us",
+    ),
+    "claude/haiku-5.5": ModelInfo(
+        # Base rate for prompts up to 100K tokens ($0.50 / $2.50 above).
+        "claude", "claude-haiku-5-5", "runner.mjs",
+        "ANTHROPIC_API_KEY", None, 0.10, 0.50, region="us",
+    ),
     "claude/opus-5": ModelInfo(
         "claude", "claude-opus-5", "runner.mjs",
         "ANTHROPIC_API_KEY", None, 5.0, 25.0, region="us",
     ),
     "claude/sonnet-5": ModelInfo(
         "claude", "claude-sonnet-5", "runner.mjs",
-        "ANTHROPIC_API_KEY", None, 3.0, 15.0, region="us",
+        "ANTHROPIC_API_KEY", None, 2.0, 10.0, region="us",
     ),
     "claude/haiku-4.5": ModelInfo(
         "claude", "claude-haiku-4-5", "runner.mjs",
         "ANTHROPIC_API_KEY", None, 1.0, 5.0, region="us",
     ),
-    # MiniMax
+    # MiniMax (https://platform.minimax.io/docs/api-reference/text-openai-api).
+    # MiniMax-M2.5 is no longer served; "minimax/m2.5" is kept as an alias of
+    # the current flagship so existing workflows keep running.
     "minimax/m2.5": ModelInfo(
-        "minimax", "MiniMax-M2.5", "runner-openai.mjs",
-        "MINIMAX_API_KEY", "https://api.minimaxi.chat/v1", 0.30, 1.20, region="us",
+        "minimax", "MiniMax-M4", "runner-openai.mjs",
+        "MINIMAX_API_KEY", "https://api.minimax.io/v1", 0.80, 3.10, region="us",
     ),
-    # OpenAI
+    "minimax/m4": ModelInfo(
+        "minimax", "MiniMax-M4", "runner-openai.mjs",
+        "MINIMAX_API_KEY", "https://api.minimax.io/v1", 0.80, 3.10, region="us",
+    ),
+    "minimax/m3.1-flash": ModelInfo(
+        "minimax", "MiniMax-M3.1-Flash", "runner-openai.mjs",
+        "MINIMAX_API_KEY", "https://api.minimax.io/v1", 0.15, 0.60, region="us",
+    ),
+    # OpenAI. "codex" and "codex-mini" were never API model ids (codex-mini-latest
+    # shut down 2026-02-12, the GPT-5 Codex line is Responses-API only). The keys
+    # stay as aliases of the models OpenAI names as replacements for gpt-5 and
+    # gpt-5-mini (shut down 2026-12-11), which serve chat/completions.
     "openai/codex-mini": ModelInfo(
-        "openai", "codex-mini", "runner-openai.mjs",
-        "OPENAI_API_KEY", "https://api.openai.com/v1", 0.25, 2.0, region="us",
+        "openai", "gpt-6.1-terra", "runner-openai.mjs",
+        "OPENAI_API_KEY", "https://api.openai.com/v1", 1.0, 5.0, region="us",
     ),
     "openai/codex": ModelInfo(
-        "openai", "codex", "runner-openai.mjs",
-        "OPENAI_API_KEY", "https://api.openai.com/v1", 1.25, 10.0, region="us",
+        "openai", "gpt-6.2-sol", "runner-openai.mjs",
+        "OPENAI_API_KEY", "https://api.openai.com/v1", 2.0, 10.0, region="us",
     ),
-    # Mistral (EU - French AI lab)
+    "openai/gpt-6.2-astra": ModelInfo(
+        "openai", "gpt-6.2-astra", "runner-openai.mjs",
+        "OPENAI_API_KEY", "https://api.openai.com/v1", 8.0, 40.0, region="us",
+    ),
+    "openai/gpt-6.2-sol": ModelInfo(
+        "openai", "gpt-6.2-sol", "runner-openai.mjs",
+        "OPENAI_API_KEY", "https://api.openai.com/v1", 2.0, 10.0, region="us",
+    ),
+    "openai/gpt-6.1-terra": ModelInfo(
+        "openai", "gpt-6.1-terra", "runner-openai.mjs",
+        "OPENAI_API_KEY", "https://api.openai.com/v1", 1.0, 5.0, region="us",
+    ),
+    "openai/gpt-6-luna": ModelInfo(
+        "openai", "gpt-6-luna", "runner-openai.mjs",
+        "OPENAI_API_KEY", "https://api.openai.com/v1", 0.10, 0.50, region="us",
+    ),
+    # Mistral (EU - French AI lab). Mistral Large 4 by its documented id
+    # (https://docs.mistral.ai/models/mistral-large-4).
     "mistral/large": ModelInfo(
-        "mistral", "mistral-large-latest", "runner-openai.mjs",
-        "MISTRAL_API_KEY", "https://api.mistral.ai/v1", 2.0, 6.0, region="eu",
+        "mistral", "mistral-large-4-0", "runner-openai.mjs",
+        "MISTRAL_API_KEY", "https://api.mistral.ai/v1", 0.70, 2.10, region="eu",
     ),
     "mistral/small": ModelInfo(
         "mistral", "mistral-small-latest", "runner-openai.mjs",
         "MISTRAL_API_KEY", "https://api.mistral.ai/v1", 0.10, 0.30, region="eu",
     ),
+    # codestral-latest (Codestral 25.08) is deprecated and retires 2026-12-31;
+    # Mistral lists no replacement yet.
     "mistral/codestral": ModelInfo(
         "mistral", "codestral-latest", "runner-openai.mjs",
         "MISTRAL_API_KEY", "https://api.mistral.ai/v1", 0.30, 0.90, region="eu",
     ),
-    # Google Gemini via OpenRouter
+    # Google Gemini via OpenRouter. gemini-2.5-pro shut down 2026-12-01 and Google
+    # routes it to gemini-3.8-flash; the key stays as an alias of that model.
+    # gemini-3.8-flash: Google's $0.75 / $3.75 rate runs to 2026-12-31 and becomes
+    # $1.50 / $7.50 on 2027-01-01 (https://aistudio.google.com/docs/pricing).
     "google/gemini-2.5-pro": ModelInfo(
-        "google", "google/gemini-2.5-pro", "runner-openai.mjs",
-        "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", 4.0, 20.0, region="us",
+        "google", "google/gemini-3.8-flash", "runner-openai.mjs",
+        "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", 0.75, 3.75, region="us",
     ),
-    # Ollama (local)
+    "google/gemini-3.8-flash": ModelInfo(
+        "google", "google/gemini-3.8-flash", "runner-openai.mjs",
+        "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", 0.75, 3.75, region="us",
+    ),
+    "google/gemini-3.1-pro-preview": ModelInfo(
+        "google", "google/gemini-3.1-pro-preview", "runner-openai.mjs",
+        "OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", 2.0, 12.0, region="us",
+    ),
+    # Ollama (local). Default: Gemma 4 E4B (https://ollama.com/library/gemma4);
+    # any other pulled model works as "ollama/<tag>".
     "ollama": ModelInfo(
-        "ollama", "llama3.2", "runner-openai.mjs",
+        "ollama", "gemma4:e4b", "runner-openai.mjs",
         "", "http://localhost:11434/v1", 0.0, 0.0, region="local",
     ),
     # oMLX (local - OpenAI-compatible self-hosted LLM on Apple Silicon)
@@ -105,7 +170,7 @@ PROVIDER_REGISTRY: dict[str, ModelInfo] = {
         "", "http://localhost:8080/v1", 0.0, 0.0, region="local",
     ),
     "omlx/mistral-small": ModelInfo(
-        "omlx", "mlx-community/Mistral-Small-24B-Instruct-2501-4bit", "runner-openai.mjs",
+        "omlx", "mlx-community/Mistral-Small-3.2-24B-Instruct-2506-4bit", "runner-openai.mjs",
         "", "http://localhost:8080/v1", 0.0, 0.0, region="local",
     ),
     "omlx/gemma-3": ModelInfo(
@@ -113,7 +178,15 @@ PROVIDER_REGISTRY: dict[str, ModelInfo] = {
         "", "http://localhost:8080/v1", 0.0, 0.0, region="local",
     ),
     "omlx/qwen-3": ModelInfo(
-        "omlx", "mlx-community/Qwen3-30B-A3B-4bit", "runner-openai.mjs",
+        "omlx", "mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit", "runner-openai.mjs",
+        "", "http://localhost:8080/v1", 0.0, 0.0, region="local",
+    ),
+    "omlx/gemma-4": ModelInfo(
+        "omlx", "mlx-community/gemma-4-26b-a4b-it-4bit", "runner-openai.mjs",
+        "", "http://localhost:8080/v1", 0.0, 0.0, region="local",
+    ),
+    "omlx/qwen-3.8": ModelInfo(
+        "omlx", "mlx-community/Qwen3.8-27B-4bit", "runner-openai.mjs",
         "", "http://localhost:8080/v1", 0.0, 0.0, region="local",
     ),
     # NVIDIA NIM (local inference microservice, OpenAI-compatible) - e.g. served
@@ -134,6 +207,14 @@ PROVIDER_REGISTRY: dict[str, ModelInfo] = {
     ),
     "nim/qwen2.5-coder-32b": ModelInfo(
         "nim", "qwen/qwen2.5-coder-32b-instruct", "runner-openai.mjs",
+        "NIM_API_KEY", "http://localhost:8000/v1", 0.0, 0.0, region="local",
+    ),
+    "nim/llama-3.3-70b": ModelInfo(
+        "nim", "meta/llama-3.3-70b-instruct", "runner-openai.mjs",
+        "NIM_API_KEY", "http://localhost:8000/v1", 0.0, 0.0, region="local",
+    ),
+    "nim/gpt-oss-120b": ModelInfo(
+        "nim", "openai/gpt-oss-120b", "runner-openai.mjs",
         "NIM_API_KEY", "http://localhost:8000/v1", 0.0, 0.0, region="local",
     ),
 }
@@ -424,7 +505,7 @@ def is_claude_model(model_str: str) -> bool:
 # Ordered fallback list for each model: same-provider cheaper first,
 # then same-provider pricier, then cross-provider equivalents.
 FAILOVER_CHAINS: dict[str, list[str]] = {
-    # Claude 5, addressable by exact id. Same tiering as the bare aliases.
+    # Claude, addressable by exact id. Same tiering as the bare aliases.
     "claude/opus-5": [
         "claude/sonnet-5", "claude/haiku-4.5",
         "google/gemini-2.5-pro", "mistral/large",
@@ -436,6 +517,46 @@ FAILOVER_CHAINS: dict[str, list[str]] = {
     "claude/haiku-4.5": [
         "claude/sonnet-5", "claude/opus-5",
         "minimax/m2.5", "mistral/small",
+    ],
+    # Current-generation models (added 2026-12). Chains are kept symmetric.
+    "claude/fable-5.2": [
+        "claude/opus-5.5", "claude/sonnet-5.5", "openai/gpt-6.2-astra",
+    ],
+    "claude/opus-5.5": [
+        "claude/fable-5.2", "claude/sonnet-5.5", "claude/haiku-5.5", "openai/gpt-6.2-sol",
+        "google/gemini-3.1-pro-preview",
+    ],
+    "claude/sonnet-5.5": [
+        "claude/fable-5.2", "claude/opus-5.5", "claude/haiku-5.5", "openai/gpt-6.2-sol",
+        "google/gemini-3.8-flash",
+    ],
+    "claude/haiku-5.5": [
+        "claude/opus-5.5", "claude/sonnet-5.5", "openai/gpt-6-luna", "minimax/m3.1-flash",
+    ],
+    "openai/gpt-6.2-astra": [
+        "openai/gpt-6.2-sol", "claude/fable-5.2", "google/gemini-3.1-pro-preview",
+    ],
+    "openai/gpt-6.2-sol": [
+        "openai/gpt-6.2-astra", "openai/gpt-6.1-terra", "claude/opus-5.5", "claude/sonnet-5.5",
+        "google/gemini-3.1-pro-preview",
+    ],
+    "openai/gpt-6.1-terra": [
+        "openai/gpt-6.2-sol", "openai/gpt-6-luna", "minimax/m4",
+    ],
+    "openai/gpt-6-luna": [
+        "openai/gpt-6.1-terra", "claude/haiku-5.5", "minimax/m3.1-flash",
+    ],
+    "minimax/m4": [
+        "minimax/m3.1-flash", "openai/gpt-6.1-terra", "google/gemini-3.8-flash",
+    ],
+    "minimax/m3.1-flash": [
+        "minimax/m4", "claude/haiku-5.5", "openai/gpt-6-luna",
+    ],
+    "google/gemini-3.8-flash": [
+        "google/gemini-3.1-pro-preview", "claude/sonnet-5.5", "minimax/m4",
+    ],
+    "google/gemini-3.1-pro-preview": [
+        "google/gemini-3.8-flash", "claude/opus-5.5", "openai/gpt-6.2-astra", "openai/gpt-6.2-sol",
     ],
     "sonnet": [
         "haiku", "opus",
@@ -501,11 +622,19 @@ FAILOVER_CHAINS: dict[str, list[str]] = {
     "omlx/qwen-3": [
         "omlx/llama-4-scout", "omlx/mistral-small", "omlx/gemma-3", "ollama",
     ],
+    "omlx/gemma-4": [
+        "omlx/qwen-3.8", "omlx/mistral-small", "omlx/qwen-3", "ollama",
+    ],
+    "omlx/qwen-3.8": [
+        "omlx/gemma-4", "omlx/qwen-3", "omlx/mistral-small", "ollama",
+    ],
     # NVIDIA NIM local - failover to other NIM models, then Ollama.
     "nim/llama-3.1-70b": ["nim/llama-3.1-8b", "nim/mixtral-8x7b", "ollama"],
     "nim/llama-3.1-8b": ["nim/llama-3.1-70b", "nim/mixtral-8x7b", "ollama"],
     "nim/mixtral-8x7b": ["nim/llama-3.1-70b", "nim/llama-3.1-8b", "ollama"],
     "nim/qwen2.5-coder-32b": ["nim/llama-3.1-70b", "nim/mixtral-8x7b", "ollama"],
+    "nim/llama-3.3-70b": ["nim/llama-3.1-70b", "nim/gpt-oss-120b", "ollama"],
+    "nim/gpt-oss-120b": ["nim/llama-3.3-70b", "nim/llama-3.1-70b", "ollama"],
 }
 
 
@@ -643,12 +772,67 @@ def get_failover() -> ProviderFailover:
     return _failover_instance
 
 
+class ClaudeRefusal(KeyError):
+    """A Claude safety classifier declined the request.
+
+    Opus 5 / 5.5, Sonnet 5.5, Haiku 5.5 and the Fable line answer a declined
+    request with HTTP 200, ``stop_reason: "refusal"`` and usually empty
+    content - not an error status. Asking the same model again earns the same
+    answer, so callers must not retry it. Subclasses KeyError because that is
+    what an empty response raised before, so existing handlers still catch it.
+    https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback
+    """
+
+    def __init__(
+        self,
+        model: str,
+        category: str | None,
+        explanation: str | None,
+        usage: dict | None = None,
+    ):
+        self.model = model
+        self.category = category
+        self.explanation = explanation
+        # Some refusal categories are billed; the caller prices this.
+        self.usage = usage or {}
+        detail = f" ({category})" if category else ""
+        why = f": {explanation}" if explanation else ""
+        super().__init__(
+            f"Claude model '{model}' declined the request{detail}{why} "
+            "Retrying the same model will not help; use a different model for this step."
+        )
+
+    # Categories billed even when nothing was generated, per the refusals
+    # page (as of 2026-09; Anthropic says the list may change).
+    _BILLED_CATEGORIES = frozenset({"bio", "frontier_llm", "reasoning_extraction"})
+
+    @property
+    def billed(self) -> bool:
+        """Whether this refusal is charged: a billed category, or partial output."""
+        return self.category in self._BILLED_CATEGORIES or bool(
+            self.usage.get("output_tokens")
+        )
+
+    def __str__(self) -> str:  # KeyError would repr() the message
+        return str(self.args[0])
+
+
 def claude_response_text(data: dict) -> str:
     """Join the text blocks of a Messages API response.
 
     Models with adaptive thinking on by default (Sonnet 5, Opus 5 and later)
     put a ``thinking`` block first, so ``content[0]["text"]`` raises KeyError.
+    A classifier refusal raises :class:`ClaudeRefusal`; any partial text that
+    came with it is incomplete and is discarded.
     """
+    if data.get("stop_reason") == "refusal":
+        details = data.get("stop_details") or {}
+        raise ClaudeRefusal(
+            str(data.get("model") or "claude"),
+            details.get("category"),
+            details.get("explanation"),
+            data.get("usage"),
+        )
     texts = [
         block.get("text", "")
         for block in data["content"] or []
@@ -664,9 +848,9 @@ def claude_response_text(data: dict) -> str:
 # Bare tier aliases map to a concrete Anthropic model id for direct API calls;
 # the API itself does not know "sonnet" and answers 404.
 CLAUDE_MODEL_ALIASES = {
-    "sonnet": "claude-sonnet-5",
-    "haiku": "claude-haiku-4-5",
-    "opus": "claude-opus-5",
+    "sonnet": "claude-sonnet-5-5",
+    "haiku": "claude-haiku-5-5",
+    "opus": "claude-opus-5-5",
 }
 
 

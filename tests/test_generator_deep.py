@@ -217,7 +217,7 @@ class TestGetAdvisorConfig:
              patch("sandcastle.config.settings", SETTINGS_NO_RESIDENCY):
             config = _get_advisor_config()
             assert "openai.com" in config["api_url"]
-            assert config["model"] == "gpt-5.2"
+            assert config["model"] == "gpt-6.2-sol"
 
     def test_model_override(self):
         with patch.dict("os.environ", {
@@ -412,7 +412,7 @@ class TestSloRouting:
 
     def test_openai_medium_tier(self):
         model = _resolve_model_for_tier("openai", "medium")
-        assert "mini" in model
+        assert model == "gpt-6.1-terra"
 
     def test_unknown_provider_returns_none(self):
         assert _resolve_model_for_tier("nonexistent", "high") is None

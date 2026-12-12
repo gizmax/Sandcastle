@@ -460,7 +460,11 @@ class TestSensorBackoff:
 
         sleep_times = []
 
+        _own_task = asyncio.current_task()
+
         async def mock_sleep(duration):
+            if asyncio.current_task() is not _own_task:
+                return  # a task leaked by another test
             sleep_times.append(duration)
             return
 

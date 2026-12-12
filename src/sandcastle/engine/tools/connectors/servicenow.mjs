@@ -40,7 +40,8 @@ export async function get_incidents(query = "", state = "", limit = 20) {
   const qparts = [];
   if (query) qparts.push(`short_descriptionLIKE${query}`);
   if (state) qparts.push(`state=${state}`);
-  if (qparts.length) path += `&sysparm_query=${qparts.join("^")}`;
+  // URL-encode the encoded query: a raw & or # in user input split the URL.
+  if (qparts.length) path += `&sysparm_query=${encodeURIComponent(qparts.join("^"))}`;
   const data = await api(path);
   return (data.result || []).map(r => ({
     sys_id: r.sys_id,
@@ -49,7 +50,8 @@ export async function get_incidents(query = "", state = "", limit = 20) {
     state: r.state,
     priority: r.priority,
     assigned_to: r.assigned_to,
-    created_on: r.created_on,
+    // The system field is sys_created_on; incident has no created_on.
+    created_on: r.sys_created_on ?? r.created_on,
   }));
 }
 
@@ -72,7 +74,7 @@ export async function update_incident(sys_id, state = "", work_notes = "") {
 
 export async function get_change_requests(state = "", limit = 20) {
   let path = `/table/change_request?sysparm_limit=${limit}&sysparm_display_value=true`;
-  if (state) path += `&sysparm_query=state=${state}`;
+  if (state) path += `&sysparm_query=${encodeURIComponent(`state=${state}`)}`;
   const data = await api(path);
   return (data.result || []).map(r => ({
     sys_id: r.sys_id,

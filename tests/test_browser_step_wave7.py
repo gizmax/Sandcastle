@@ -1224,6 +1224,81 @@ class TestBrowserComputerUseMode:
         assert result.status == "failed"
         assert "timed out" in result.error
 
+    @pytest.mark.parametrize(
+        ("api_model", "tool_type", "beta"),
+        [
+            ("sonnet", "computer_toolset_20260801", None),
+            ("claude-sonnet-4-6", "computer_20251124", "computer-use-2025-11-24"),
+            ("claude-haiku-4-5", "computer_20250124", "computer-use-2025-01-24"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_tool_version_follows_model(self, api_model, tool_type, beta):
+        """The 5.5 generation gets the stable toolset; older models their beta tool."""
+        from sandcastle.engine.executor import _browser_computer_use_mode
+
+        cfg = BrowserConfig(mode="computer_use", start_url="https://example.com", timeout_seconds=30)
+        step = _make_step(browser_config=cfg)
+        runtime = _make_mock_runtime()
+        model = _make_mock_model()
+        model.api_model_id = api_model
+        if tool_type == "computer_toolset_20260801":
+            first = {"type": "tool_use", "id": "tu1", "name": "left_click",
+                     "toolset_name": "computer", "input": {"coordinate": [10, 20]}}
+        else:
+            first = {"type": "tool_use", "id": "tu1", "name": "computer",
+                     "input": {"action": "left_click", "coordinate": [10, 20]}}
+        responses = [
+            {"content": [first], "stop_reason": "tool_use",
+             "usage": {"input_tokens": 1, "output_tokens": 1}},
+            {"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn",
+             "usage": {"input_tokens": 1, "output_tokens": 1}},
+        ]
+        calls: list[dict] = []
+
+        async def fake_post(url, headers=None, json=None, **kw):
+            calls.append({"headers": headers, "json": json})
+            resp = MagicMock()
+            resp.json.return_value = responses[min(len(calls) - 1, 1)]
+            resp.raise_for_status = MagicMock()
+            return resp
+
+        client = AsyncMock()
+        client.post = fake_post
+
+        class FakeAsyncClient:
+            def __init__(self, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return client
+
+            async def __aexit__(self, *a):
+                return False
+
+        with patch("sandcastle.engine.executor.get_sandshore_runtime", return_value=runtime):
+            with patch("sandcastle.engine.providers.resolve_model", return_value=model):
+                with patch("sandcastle.engine.providers.get_api_key", return_value="sk-test"):
+                    with patch("sandcastle.engine.executor._take_sandbox_screenshot", new_callable=AsyncMock, return_value=None):
+                        with patch("sandcastle.engine.executor.resolve_templates", return_value="https://example.com"):
+                            with patch("sandcastle.engine.executor.asyncio.sleep", new_callable=AsyncMock):
+                                with patch("httpx.AsyncClient", FakeAsyncClient):
+                                    result = await _browser_computer_use_mode(
+                                        step, cfg, "do task", None, _make_context(),
+                                        runtime, _make_mock_storage(), time.monotonic()
+                                    )
+
+        assert result.status == "completed"
+        assert len(calls) == 2
+        assert calls[0]["json"]["tools"][0]["type"] == tool_type
+        assert calls[0]["headers"].get("anthropic-beta") == beta
+        tool_result = calls[1]["json"]["messages"][-1]["content"][0]
+        assert tool_result["tool_use_id"] == "tu1"
+        assert ("toolset_name" in tool_result) is (beta is None)
+        # The click reached the sandbox as a left_click on (10, 20).
+        scripts = [c.args for c in runtime.sandbox_exec.await_args_list if c.args[1] == "node"]
+        assert any("10" in str(a) and "20" in str(a) for a in scripts)
+
     @pytest.mark.asyncio
     async def test_api_error_stops_loop(self):
         """API call failure should stop the loop gracefully."""

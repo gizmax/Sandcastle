@@ -249,7 +249,11 @@ class TestWebhookRetryBackoffCeiling:
 
         sleep_delays: list[float] = []
 
+        _own_task = asyncio.current_task()
+
         async def capture_sleep(delay):
+            if asyncio.current_task() is not _own_task:
+                return  # a task leaked by another test
             sleep_delays.append(delay)
 
         with (
@@ -292,7 +296,11 @@ class TestWebhookRetryBackoffCeiling:
 
         sleep_delays: list[float] = []
 
+        _own_task = asyncio.current_task()
+
         async def capture_sleep(delay):
+            if asyncio.current_task() is not _own_task:
+                return  # a task leaked by another test
             sleep_delays.append(delay)
 
         with (
@@ -332,7 +340,11 @@ class TestWebhookRetryBackoffCeiling:
 
         sleep_count = 0
 
+        _own_task = asyncio.current_task()
+
         async def count_sleep(delay):
+            if asyncio.current_task() is not _own_task:
+                return  # a task leaked by another test
             nonlocal sleep_count
             sleep_count += 1
 

@@ -76,6 +76,10 @@ const MODEL_STYLES: Record<string, string> = {
   "openai/codex-mini": "bg-emerald-500/10 text-emerald-400 border-emerald-500/30",
   "openai/codex": "bg-green-500/10 text-green-400 border-green-500/30",
   "google/gemini-2.5-pro": "bg-blue-500/10 text-blue-400 border-blue-500/30",
+  "minimax/m4": "bg-indigo-500/10 text-indigo-400 border-indigo-500/30",
+  "openai/gpt-6.1-terra": "bg-emerald-500/10 text-emerald-400 border-emerald-500/30",
+  "openai/gpt-6.2-sol": "bg-green-500/10 text-green-400 border-green-500/30",
+  "google/gemini-3.8-flash": "bg-blue-500/10 text-blue-400 border-blue-500/30",
 };
 
 export default function OptimizerPage() {

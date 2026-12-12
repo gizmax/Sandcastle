@@ -243,11 +243,10 @@ vi.mock("@/components/workflows/ToolSelector", () => ({
   ToolSelector: () => <div data-testid="tool-selector" />,
 }));
 
+// js-yaml 5 has named exports only (no default export)
 vi.mock("js-yaml", () => ({
-  default: {
-    dump: vi.fn(() => "name: test\nsteps: []\n"),
-    load: vi.fn(() => ({ name: "test", steps: [] })),
-  },
+  dump: vi.fn(() => "name: test\nsteps: []\n"),
+  load: vi.fn(() => ({ name: "test", steps: [] })),
 }));
 
 // Mock RunWorkflowModal (used by WorkflowBuilderPage)

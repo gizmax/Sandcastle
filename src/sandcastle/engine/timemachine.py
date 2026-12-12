@@ -37,7 +37,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sandcastle.engine.providers import claude_response_text
+from sandcastle.engine.providers import CLAUDE_MODEL_ALIASES, claude_response_text
 
 logger = logging.getLogger(__name__)
 
@@ -48,13 +48,10 @@ REPORT_VERSION = 1
 # rule of thumb for English/code) prices the recorded volume.
 _CHARS_PER_TOKEN = 4
 
-# Map bare Claude aliases to real Anthropic model IDs for direct API calls
-# (same mapping the executor's explicit-llm step uses).
-_CLAUDE_MODEL_ALIASES = {
-    "sonnet": "claude-sonnet-4-6",
-    "haiku": "claude-haiku-4-5",
-    "opus": "claude-opus-4-7",
-}
+# Map bare Claude aliases to real Anthropic model IDs for direct API calls.
+# The single source is providers.CLAUDE_MODEL_ALIASES (the executor uses it
+# too), so a replay prices and calls the same model a live step would.
+_CLAUDE_MODEL_ALIASES = CLAUDE_MODEL_ALIASES
 
 # Truncation caps for judge inputs - keeps judge calls cheap and bounded.
 _JUDGE_TEXT_CAP = 4000

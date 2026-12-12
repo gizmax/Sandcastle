@@ -1,12 +1,14 @@
 /**
- * Firecrawl connector - web scraping and crawling via Firecrawl API v1.
+ * Firecrawl connector - web scraping and crawling via Firecrawl API v2.
  * Dual-mode: importable functions + CLI dispatch.
  *
  * Credentials: TOOL_FIRECRAWL_API_KEY
  */
 
 const API_KEY = process.env.TOOL_FIRECRAWL_API_KEY || "";
-const BASE = "https://api.firecrawl.dev/v1";
+// v1 stops working on 2026-12-10 15:00 UTC and then returns 410.
+// https://docs.firecrawl.dev/migrate-to-v2
+const BASE = "https://api.firecrawl.dev/v2";
 const TIMEOUT = 30_000;
 
 function makeSignal() {
@@ -59,41 +61,60 @@ export async function scrape(url, options = "{}") {
 export async function crawl(url, options = "{}") {
   const opts = typeof options === "string" ? JSON.parse(options) : options;
   const payload = { url };
+  const warnings = [];
   if (opts.limit) payload.limit = opts.limit;
-  if (opts.maxDepth) payload.maxDepth = opts.maxDepth;
   if (opts.includePaths) payload.includePaths = opts.includePaths;
   if (opts.excludePaths) payload.excludePaths = opts.excludePaths;
-  if (opts.allowBackwardLinks !== undefined) payload.allowBackwardLinks = opts.allowBackwardLinks;
+  // v2 renamed allowBackwardLinks to crawlEntireDomain; accept both spellings.
+  const entire = opts.crawlEntireDomain ?? opts.allowBackwardLinks;
+  if (entire !== undefined) payload.crawlEntireDomain = entire;
+  if (opts.maxDiscoveryDepth !== undefined) payload.maxDiscoveryDepth = opts.maxDiscoveryDepth;
+  if (opts.sitemap) payload.sitemap = opts.sitemap;
+  if (opts.maxDepth) {
+    // No v2 equivalent; maxDiscoveryDepth counts link hops, not URL depth, so
+    // it is not substituted silently. Use includePaths to bound depth.
+    warnings.push("maxDepth has no Firecrawl v2 equivalent and was not sent; use includePaths or maxDiscoveryDepth");
+  }
   const data = await api("/crawl", "POST", payload);
-  return {
+  const out = {
     success: data.success,
     id: data.id,
     url: data.url,
   };
+  if (warnings.length) out.warnings = warnings;
+  return out;
 }
 
 export async function get_crawl_status(crawlId) {
   if (!crawlId || typeof crawlId !== "string") throw new Error("crawlId is required");
   const safeId = encodeURIComponent(crawlId);
   const data = await api(`/crawl/${safeId}`);
-  return {
+  const out = {
     status: data.status,
     total: data.total,
     completed: data.completed,
     creditsUsed: data.creditsUsed,
-    data: (data.data || []).map((page) => ({
-      url: page.metadata?.sourceURL,
-      markdown: page.markdown?.slice(0, 500),
-      title: page.metadata?.title,
-    })),
+    data: (data.data || []).map((page) => {
+      const title = page.metadata?.title;
+      return {
+        url: page.metadata?.sourceURL ?? page.metadata?.url,
+        markdown: page.markdown?.slice(0, 500),
+        // v2 may return title as an array of strings.
+        title: Array.isArray(title) ? title[0] : title,
+      };
+    }),
   };
+  // Results over ~10 MB are paged; `next` is the URL of the following page.
+  if (data.next) out.next = data.next;
+  return out;
 }
 
 export async function map(url) {
   const data = await api("/map", "POST", { url });
   return {
     success: data.success,
-    links: data.links || [],
+    // v2 returns link objects {url, title, description}; keep returning URLs.
+    links: (data.links || []).map((l) => (typeof l === "string" ? l : l?.url)).filter(Boolean),
   };
 }
 

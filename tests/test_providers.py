@@ -72,8 +72,9 @@ class TestResolveModel:
     def test_resolve_minimax(self):
         info = resolve_model("minimax/m2.5")
         assert info.provider == "minimax"
-        assert info.api_model_id == "MiniMax-M2.5"
-        assert info.api_base_url == "https://api.minimaxi.chat/v1"
+        # MiniMax-M2.5 is no longer served; the key is an alias of MiniMax-M4.
+        assert info.api_model_id == "MiniMax-M4"
+        assert info.api_base_url == "https://api.minimax.io/v1"
 
     def test_resolve_openai(self):
         info = resolve_model("openai/codex-mini")

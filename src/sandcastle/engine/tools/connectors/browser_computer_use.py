@@ -55,14 +55,23 @@ async def computer_use_loop(
         "was accomplished."
     )
 
-    tools = [
-        {
-            "type": "computer_20250124",
-            "name": "computer",
-            "display_width_px": DISPLAY_WIDTH,
-            "display_height_px": DISPLAY_HEIGHT,
-        }
-    ]
+    from sandcastle.engine.computer_use import (
+        computer_action,
+        computer_tool_result,
+        computer_tool_spec,
+    )
+
+    # Tool version and beta header depend on the model (the 5.5 generation
+    # accepts only the stable computer_toolset_20260801, without a header).
+    computer_tool, beta_header = computer_tool_spec(model, DISPLAY_WIDTH, DISPLAY_HEIGHT)
+    tools = [computer_tool]
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    if beta_header:
+        headers["anthropic-beta"] = beta_header
 
     for iteration in range(max_iterations):
         # 1. Take a screenshot of the current page state
@@ -119,12 +128,7 @@ async def computer_use_loop(
         async with httpx.AsyncClient(timeout=60) as client:
             resp = await client.post(
                 "https://api.anthropic.com/v1/messages",
-                headers={
-                    "x-api-key": api_key,
-                    "anthropic-version": "2023-06-01",
-                    "anthropic-beta": "computer-use-2025-01-24",
-                    "content-type": "application/json",
-                },
+                headers=headers,
                 json={
                     "model": model,
                     "max_tokens": 1024,
@@ -153,9 +157,9 @@ async def computer_use_loop(
                 }
 
             # Execute tool use actions
-            if block["type"] == "tool_use" and block["name"] == "computer":
-                action_input = block["input"]
-                action_type = action_input.get("action", "")
+            parsed_action = computer_action(block)
+            if parsed_action is not None:
+                action_type, action_input = parsed_action
 
                 try:
                     await _dispatch_action(action_fn, action_type, action_input)
@@ -170,11 +174,7 @@ async def computer_use_loop(
                 messages.append({
                     "role": "user",
                     "content": [
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": block["id"],
-                            "content": tool_result_content,
-                        }
+                        computer_tool_result(block, tool_result_content)
                     ],
                 })
 

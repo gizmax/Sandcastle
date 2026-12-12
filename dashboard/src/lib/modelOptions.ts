@@ -28,17 +28,17 @@ export const MODEL_GROUPS: ModelGroup[] = [
   {
     label: "OpenAI",
     options: [
-      { value: "openai/codex-mini", label: "Codex Mini" },
-      { value: "openai/codex", label: "Codex" },
+      { value: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol" },
+      { value: "openai/gpt-6.1-terra", label: "GPT-6.1 Terra" },
     ],
   },
   {
     label: "MiniMax",
-    options: [{ value: "minimax/m2.5", label: "MiniMax M2.5" }],
+    options: [{ value: "minimax/m4", label: "MiniMax M4" }],
   },
   {
     label: "Google",
-    options: [{ value: "google/gemini-2.5-pro", label: "Gemini 2.5 Pro" }],
+    options: [{ value: "google/gemini-3.8-flash", label: "Gemini 3.8 Flash" }],
   },
 ];
 

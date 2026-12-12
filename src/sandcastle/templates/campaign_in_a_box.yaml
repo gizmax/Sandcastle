@@ -9,8 +9,9 @@ description: One product line in, a launch-ready campaign out - big idea, 3 comp
 default_model: sonnet
 default_max_turns: 6
 default_timeout: 300
-# Live market research. `websearch` is keyless/free (DuckDuckGo + Jina Reader); Tavily
-# is an optional paid fallback (TOOL_TAVILY_API_KEY). Needs a tool-capable cloud model.
+# Live market research. `websearch` is keyless/free but best-effort (scrapes DuckDuckGo's
+# undocumented results page through Jina Reader, errors out when that breaks); Tavily
+# (TOOL_TAVILY_API_KEY) is the supported search API. Needs a tool-capable cloud model.
 default_tools: [websearch, tavily]
 
 input_schema:

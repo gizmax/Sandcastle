@@ -120,32 +120,68 @@ export async function download(bucket, path) {
   }
 }
 
-export async function list_objects(bucket, prefix = "", max_results = "100") {
-  const maxRes = typeof max_results === "string" ? parseInt(max_results, 10) : max_results;
+// Objects.list pagination
+// (https://docs.cloud.google.com/storage/docs/json_api/v1/objects/list):
+// maxResults is per page, 1000 is the documented upper value, and "the
+// service may return fewer results than maxResults so the presence of
+// nextPageToken should always be checked" - a short (even empty) page is not
+// the end. So max_results here is the caller's total, and we keep following
+// nextPageToken until we have that many or the listing ends.
+export const LIST_PAGE_MAX = 1000;
+// A hard ceiling on one call's total, so a typo cannot pull a whole bucket
+// into memory. Callers that need more resume with the returned token.
+export const LIST_TOTAL_MAX = 10000;
+// Safety valve against a server that keeps handing out tokens with empty pages.
+const LIST_MAX_PAGES = 100;
+
+function toLimit(value, fallback) {
+  if (value === undefined || value === null || value === "") return fallback;
+  const n = typeof value === "string" ? parseInt(value, 10) : value;
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`gcs list_objects: max_results must be a positive integer, got ${value}`);
+  }
+  return Math.min(n, LIST_TOTAL_MAX);
+}
+
+export async function list_objects(bucket, prefix = "", max_results = "100", page_token = "") {
+  const limit = toLimit(max_results, 100);
   const headers = await authHeaders();
-  const { signal, clear } = makeSignal();
-  try {
-    const params = new URLSearchParams({ maxResults: String(maxRes) });
+  const objects = [];
+  let token = page_token || "";
+  let pages = 0;
+  do {
+    const params = new URLSearchParams({
+      maxResults: String(Math.min(LIST_PAGE_MAX, limit - objects.length)),
+    });
     if (prefix) params.set("prefix", prefix);
+    if (token) params.set("pageToken", token);
     const url = `${GCS_JSON_API}/b/${encodeURIComponent(bucket)}/o?${params}`;
-    const resp = await fetch(url, { signal, headers });
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => "");
-      throw new Error(`GCS list ${resp.status}: ${text.slice(0, 500)}`);
+    const { signal, clear } = makeSignal();
+    let data;
+    try {
+      const resp = await fetch(url, { signal, headers });
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => "");
+        throw new Error(`GCS list ${resp.status}: ${text.slice(0, 500)}`);
+      }
+      data = await resp.json();
+    } finally {
+      clear();
     }
-    const data = await resp.json();
-    return {
-      objects: (data.items || []).map((o) => ({
+    for (const o of data.items || []) {
+      objects.push({
         name: o.name,
         size: o.size,
         contentType: o.contentType,
         updated: o.updated,
-      })),
-      nextPageToken: data.nextPageToken || null,
-    };
-  } finally {
-    clear();
-  }
+      });
+    }
+    token = data.nextPageToken || "";
+    pages += 1;
+  } while (token && objects.length < limit && pages < LIST_MAX_PAGES);
+  // If the server returned more than asked for, trimming would lose objects
+  // that the returned token no longer covers, so keep them all.
+  return { objects, nextPageToken: token || null };
 }
 
 export async function delete_object(bucket, path) {

@@ -514,6 +514,12 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             "TOOL_ZENDESK_EMAIL",
             "TOOL_ZENDESK_API_TOKEN",
         ],
+        # API tokens are disabled by Zendesk on 2027-04-30; OAuth replaces them.
+        alternative_credential_env_vars=[
+            ["TOOL_ZENDESK_SUBDOMAIN", "TOOL_ZENDESK_OAUTH_TOKEN"],
+            ["TOOL_ZENDESK_SUBDOMAIN", "TOOL_ZENDESK_CLIENT_ID", "TOOL_ZENDESK_CLIENT_SECRET"],
+        ],
+        optional_credential_env_vars=["TOOL_ZENDESK_OAUTH_SCOPE"],
         connector_file="zendesk.mjs",
         icon="zendesk",
     ),
@@ -725,6 +731,11 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
         ],
         credential_env_vars=["TOOL_SAP_BASE_URL", "TOOL_SAP_API_KEY"],
+        # TOOL_SAP_API_KEY is the API Hub sandbox convention; real tenants use
+        # a communication user over HTTP Basic.
+        alternative_credential_env_vars=[
+            ["TOOL_SAP_BASE_URL", "TOOL_SAP_USERNAME", "TOOL_SAP_PASSWORD"],
+        ],
         connector_file="sap.mjs",
         icon="sap",
     ),
@@ -2208,12 +2219,22 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
     ),
     "websearch": ToolDefinition(
         name="websearch",
-        description="Keyless free web search + clean content extraction (DuckDuckGo + Jina Reader; optional TOOL_JINA_API_KEY upgrades quality)",
+        description=(
+            "Best-effort keyless web search + content extraction. Scrapes DuckDuckGo's"
+            " undocumented HTML results page through Jina Reader, so there is no API"
+            " contract: it fails with PAGE_SHAPE or RATE_LIMIT errors when the page"
+            " changes or the reader is throttled. Optional TOOL_JINA_API_KEY uses"
+            " s.jina.ai instead. The supported search connectors are tavily, exa and"
+            " firecrawl"
+        ),
         category="ai",
         functions=[
             ToolFunction(
                 name="search",
-                description="Keyless web search returning clean, LLM-ready content",
+                description=(
+                    "Keyless best-effort web search returning clean, LLM-ready content;"
+                    " raises an error (never an empty list) when the scrape fails"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
@@ -2427,12 +2448,18 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
     ),
     "shopify": ToolDefinition(
         name="shopify",
-        description="Shopify Admin API - products, orders, inventory",
+        description=(
+            "Shopify Admin API 2026-10 - products (GraphQL Admin API), orders and"
+            " inventory (REST Admin)"
+        ),
         category="erp",
         functions=[
             ToolFunction(
                 name="get_products",
-                description="List products",
+                description=(
+                    "List products (one page, up to 250). options: limit, collection_id,"
+                    " status, vendor, product_type"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {"options": {"type": "object"}},
@@ -2527,18 +2554,22 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
     "helios": ToolDefinition(
         name="helios",
         description=(
-            "Helios iNuvio (Asseco) - invoices, orders, contacts,"
-            " and stock queries via REST API"
+            "Helios iNuvio (Asseco) - organisations, issued invoices, received orders"
+            " and stock via the Inuvio Server REST API (login token; needs the System"
+            " API licence, and the Issued Invoices API licence to create invoices)"
         ),
         category="erp",
         functions=[
             ToolFunction(
                 name="get_contacts",
-                description="Search contacts (business partners)",
+                description="Search organisations (business partners)",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Search by name or ICO"},
+                        "query": {
+                            "type": "string",
+                            "description": "Name contains, or exact ICO",
+                        },
                         "limit": {"type": "integer", "description": "Max results", "default": 20},
                     },
                 },
@@ -2551,7 +2582,7 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
                     "properties": {
                         "contact_id": {
                             "type": "string",
-                            "description": "Filter by contact ID",
+                            "description": "Filter by organisation record ID (id from get_contacts)",
                         },
                         "status": {
                             "type": "string",
@@ -2563,19 +2594,32 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
             ToolFunction(
                 name="create_invoice",
-                description="Create a new issued invoice",
+                description="Create a new issued invoice with free-text items",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "contact_id": {"type": "string", "description": "Contact (partner) ID"},
+                        "contact_id": {
+                            "type": "string",
+                            "description": "Organisation record ID (customer)",
+                        },
                         "items": {
                             "type": "array",
-                            "description": "Invoice line items [{desc, qty, unit_price}]",
+                            "description": (
+                                "Invoice items [{description, quantity, unit_price (net of"
+                                " VAT), vat_rate?}]"
+                            ),
                         },
                         "due_days": {
                             "type": "integer",
                             "description": "Payment due in days",
                             "default": 14,
+                        },
+                        "document_type": {
+                            "type": "string",
+                            "description": (
+                                "Document series (documentType); defaults to"
+                                " TOOL_HELIOS_INVOICE_SERIES"
+                            ),
                         },
                     },
                     "required": ["contact_id", "items"],
@@ -2583,11 +2627,14 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
             ToolFunction(
                 name="get_orders",
-                description="List sales orders",
+                description="List received (sales) orders",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "status": {"type": "string", "description": "Filter by order status"},
+                        "status": {
+                            "type": "string",
+                            "description": "Filter by order status code (Stav)",
+                        },
                         "limit": {"type": "integer", "description": "Max results", "default": 20},
                     },
                 },
@@ -2600,19 +2647,26 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
                     "properties": {
                         "product_code": {
                             "type": "string",
-                            "description": "Filter by product code/SKU",
+                            "description": "Filter by registration number (RegCis)",
                         },
                         "warehouse_id": {
                             "type": "string",
-                            "description": "Filter by warehouse ID",
+                            "description": "Filter by warehouse number",
                         },
+                        "limit": {"type": "integer", "description": "Max results", "default": 100},
                     },
                 },
             ),
         ],
         credential_env_vars=[
             "TOOL_HELIOS_BASE_URL",
-            "TOOL_HELIOS_API_KEY",
+            "TOOL_HELIOS_USERNAME",
+            "TOOL_HELIOS_PASSWORD",
+            "TOOL_HELIOS_DATABASE",
+        ],
+        optional_credential_env_vars=[
+            "TOOL_HELIOS_WINDOWS_AUTH",
+            "TOOL_HELIOS_INVOICE_SERIES",
         ],
         connector_file="helios.mjs",
         icon="helios",
@@ -2620,55 +2674,78 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
     "abra": ToolDefinition(
         name="abra",
         description=(
-            "ABRA Gen (ABRA Software) - business partners, invoices,"
-            " orders, and warehouse management via REST API"
+            "ABRA Gen (ABRA Software) - firms, issued invoices, received (sales) orders"
+            " and store-card stock via the ABRA Gen Web API"
         ),
         category="erp",
         functions=[
             ToolFunction(
                 name="get_firms",
-                description="Search business partners (firms)",
+                description="Search current, visible firms (business partners)",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Search by name or ICO"},
+                        "query": {
+                            "type": "string",
+                            "description": "Name contains (case-insensitive), or exact ICO",
+                        },
                         "limit": {"type": "integer", "description": "Max results", "default": 20},
                     },
                 },
             ),
             ToolFunction(
                 name="get_issued_invoices",
-                description="List issued invoices with optional filters",
+                description="List issued invoices, newest first",
                 parameters={
                     "type": "object",
                     "properties": {
                         "firm_id": {
                             "type": "string",
-                            "description": "Filter by firm (partner) ID",
+                            "description": "Filter by firm ID (ABRA object ID, e.g. 1100000101)",
                         },
                         "status": {
                             "type": "string",
-                            "description": "Filter by status (draft, posted, paid)",
+                            "description": (
+                                "Not supported: ABRA Gen has no single invoice status field."
+                                " Leave empty and use where"
+                            ),
                         },
                         "limit": {"type": "integer", "description": "Max results", "default": 20},
+                        "where": {
+                            "type": "string",
+                            "description": (
+                                "Extra ABRA query-language condition, ANDed in"
+                                " (e.g. DueDate$DATE lt '2026-12-01')"
+                            ),
+                        },
                     },
                 },
             ),
             ToolFunction(
                 name="create_issued_invoice",
-                description="Create a new issued invoice",
+                description="Create an issued invoice with text/amount rows",
                 parameters={
                     "type": "object",
                     "properties": {
-                        "firm_id": {"type": "string", "description": "Firm (partner) ID"},
+                        "firm_id": {"type": "string", "description": "Firm ID"},
                         "rows": {
                             "type": "array",
-                            "description": "Invoice rows [{text, quantity, unit_price}]",
+                            "description": (
+                                "Invoice rows [{text, quantity, unit_price, division_id?,"
+                                " vatrate_id?}]; each becomes a row of type 1 with"
+                                " TotalPrice = quantity * unit_price"
+                            ),
                         },
                         "due_days": {
                             "type": "integer",
-                            "description": "Payment due in days",
+                            "description": "Payment due in days (DueTerm)",
                             "default": 14,
+                        },
+                        "docqueue_id": {
+                            "type": "string",
+                            "description": (
+                                "Document queue ID; defaults to TOOL_ABRA_INVOICE_DOCQUEUE_ID"
+                            ),
                         },
                     },
                     "required": ["firm_id", "rows"],
@@ -2676,7 +2753,7 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
             ToolFunction(
                 name="get_orders",
-                description="List sales orders",
+                description="List received (sales) orders, newest first",
                 parameters={
                     "type": "object",
                     "properties": {
@@ -2687,27 +2764,30 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
             ToolFunction(
                 name="get_store_cards",
-                description="Query warehouse store cards (stock items)",
+                description="Stock per store card and store (store subcards)",
                 parameters={
                     "type": "object",
                     "properties": {
                         "query": {
                             "type": "string",
-                            "description": "Search by name or code",
+                            "description": "Card name contains, or exact card code",
                         },
                         "store_id": {
                             "type": "string",
                             "description": "Filter by store (warehouse) ID",
                         },
+                        "limit": {"type": "integer", "description": "Max results", "default": 50},
                     },
                 },
             ),
         ],
         credential_env_vars=[
             "TOOL_ABRA_BASE_URL",
+            "TOOL_ABRA_CONNECTION",
             "TOOL_ABRA_USERNAME",
             "TOOL_ABRA_PASSWORD",
         ],
+        optional_credential_env_vars=["TOOL_ABRA_INVOICE_DOCQUEUE_ID"],
         connector_file="abra.mjs",
         icon="abra",
     ),
@@ -3084,6 +3164,7 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
         ],
         credential_env_vars=["TOOL_MCP_SERVER_URL"],
+        optional_credential_env_vars=["TOOL_MCP_BEARER_TOKEN"],
         connector_file="mcp-bridge.mjs",
         icon="mcp",
     ),
@@ -3570,7 +3651,11 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
             ),
             ToolFunction(
                 name="list_objects",
-                description="List objects in a GCS bucket with optional prefix filter",
+                description=(
+                    "List objects in a GCS bucket with optional prefix filter. Follows"
+                    " pages up to max_results; pass the returned nextPageToken as"
+                    " page_token to continue"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
@@ -3581,8 +3666,12 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
                         },
                         "max_results": {
                             "type": "integer",
-                            "description": "Max objects to return",
+                            "description": "Max objects to return in total (capped at 10000)",
                             "default": 100,
+                        },
+                        "page_token": {
+                            "type": "string",
+                            "description": "nextPageToken from a previous call, to resume",
                         },
                     },
                     "required": ["bucket"],

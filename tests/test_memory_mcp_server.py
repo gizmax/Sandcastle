@@ -399,7 +399,10 @@ class TestStreamableHttpAuth:
         )
         with patch.object(mms, "create_memory_mcp_server", return_value=fake_server):
             mms.serve(transport="streamable-http")
-        fake_server.run.assert_called_once_with(transport="streamable-http")
+        # mcp 2.x takes host/port as run() arguments, not server settings.
+        fake_server.run.assert_called_once_with(
+            transport="streamable-http", host="127.0.0.1", port=8765,
+        )
 
     def test_streamable_http_with_token_wraps_with_auth(self, monkeypatch) -> None:
         """A token => run our own uvicorn with the bearer-auth ASGI wrapper."""
@@ -407,7 +410,6 @@ class TestStreamableHttpAuth:
         fake_server = MagicMock()
         fake_app = MagicMock()
         fake_server.streamable_http_app.return_value = fake_app
-        fake_server.settings.host = "127.0.0.1"
         fake_server.settings.log_level = "INFO"
         fake_uvicorn = MagicMock()
         with (
@@ -415,11 +417,14 @@ class TestStreamableHttpAuth:
             patch.dict("sys.modules", {"uvicorn": fake_uvicorn}),
         ):
             mms.serve(transport="streamable-http", port=9911)
-        # FastMCP.run must NOT be used (no per-request auth there).
+        # MCPServer.run must NOT be used (no per-request auth there).
         fake_server.run.assert_not_called()
         fake_uvicorn.run.assert_called_once()
         wrapped_app = fake_uvicorn.run.call_args.args[0]
         assert isinstance(wrapped_app, mms._BearerAuthMiddleware)
+        fake_server.streamable_http_app.assert_called_once_with(host="127.0.0.1")
+        assert fake_uvicorn.run.call_args.kwargs["host"] == "127.0.0.1"
+        assert fake_uvicorn.run.call_args.kwargs["port"] == 9911
 
     def test_bearer_middleware_rejects_missing_header(self) -> None:
         """The ASGI wrapper 401s a request with no Authorization header."""
@@ -453,11 +458,11 @@ class TestStreamableHttpAuth:
 
 
 # ---------------------------------------------------------------------------
-# FastMCP wiring smoke test
+# MCPServer wiring smoke test
 # ---------------------------------------------------------------------------
 
 
-class TestFastMCPWiring:
+class TestMCPServerWiring:
     def test_server_registers_four_tools(self) -> None:
         server = mms.create_memory_mcp_server()
         tools = asyncio.run(server.list_tools())
