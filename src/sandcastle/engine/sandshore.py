@@ -45,6 +45,10 @@ class SandshoreResult:
     num_turns: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    # Set when the runner stopped because the request's max_budget_usd was
+    # reached (error_max_budget_usd); total_cost_usd is what was spent.
+    budget_exceeded: bool = False
+    budget_cap_usd: float | None = None
 
 
 @dataclass
@@ -344,6 +348,11 @@ class SandshoreRuntime:
                     result.output_tokens = event.data.get(
                         "output_tokens", 0
                     )
+                    result.budget_exceeded = bool(
+                        event.data.get("budget_exceeded")
+                        or event.data.get("subtype") == "error_max_budget_usd"
+                    )
+                    result.budget_cap_usd = event.data.get("budget_cap_usd")
                     if not result.text:
                         logger.debug(
                             "Result event has no text. Keys: %s, "

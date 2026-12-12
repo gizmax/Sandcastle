@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -701,6 +702,49 @@ NON_LLM_TYPES = frozenset(
     }
 )
 
+# Step types whose execution can spend money (a model call, an agent session,
+# a paid connector or an x402 payment), and so may carry a per-step
+# max_cost_usd. Composites (loop, race, sub_workflow, delegate, accept) are not
+# here: their children carry their own caps, and accept has
+# accept_config.max_cost_usd.
+COSTED_STEP_TYPES = frozenset(
+    {
+        "standard",
+        "llm",
+        "classify",
+        "browser",
+        "computer-use",
+        "agent",
+        "managed-agent",
+        "acp",
+        "openclaw",
+        "report",
+        "http",
+        "tool",
+        "notify",
+    }
+)
+
+
+def _parse_step_cost_cap(value: Any, step_id: Any) -> float | None:
+    """Read a step's ``max_cost_usd``: a finite number, or absent.
+
+    The range (negative) is checked in validate(); a value that is not a
+    number at all cannot become a StepDefinition, so it fails here, naming
+    the step.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(
+            f"Step '{step_id}' max_cost_usd must be a number of US dollars, "
+            f"got {value!r}"
+        )
+    cap = float(value)
+    if math.isnan(cap) or math.isinf(cap):
+        raise ValueError(f"Step '{step_id}' max_cost_usd must be finite, got {value!r}")
+    return cap
+
 
 @dataclass
 class StepDefinition:
@@ -783,6 +827,10 @@ class StepDefinition:
     # an outcome: "fail" (default - we do not know whether the POST landed, so
     # refuse to guess) or "retry" (the endpoint is genuinely idempotent).
     on_uncertain: str = "fail"
+    # Per-step cost cap in USD across all attempts of this step; None or 0 =
+    # no step cap (the run budget still applies). Only on COSTED_STEP_TYPES.
+    # How hard it is depends on the type: docs/design/049-budget-enforcement.md
+    max_cost_usd: float | None = None
     # Self-describing metadata
     responsibility: str = ""  # WHAT this step does in one sentence
     source_hint: str = ""  # WHY this step exists (business reason, ticket, who requested)
@@ -1828,6 +1876,7 @@ def _parse_step(data: dict, defaults: dict) -> StepDefinition:
         # Step effect ledger
         replay=_validate_replay_mode(data.get("replay", "")),
         on_uncertain=_validate_on_uncertain(data.get("on_uncertain", "fail")),
+        max_cost_usd=_parse_step_cost_cap(data.get("max_cost_usd"), data["id"]),
         # Self-describing metadata
         responsibility=data.get("responsibility", ""),
         source_hint=data.get("source_hint", ""),
@@ -2416,6 +2465,22 @@ def validate(workflow: WorkflowDefinition) -> list[str]:
 
     # Validate step timeout and max_turns boundaries
     for step in workflow.steps:
+        cap = getattr(step, "max_cost_usd", None)
+        if cap is not None:
+            if not isinstance(cap, (int, float)) or isinstance(cap, bool) or not math.isfinite(cap):
+                errors.append(
+                    f"Step '{step.id}' max_cost_usd must be a finite number, got {cap!r}"
+                )
+            elif cap < 0:
+                errors.append(
+                    f"Step '{step.id}' max_cost_usd must be >= 0 (0 = no step cap), got {cap}"
+                )
+            elif cap > 0 and step.type not in COSTED_STEP_TYPES:
+                errors.append(
+                    f"Step '{step.id}' has max_cost_usd but its type '{step.type}' spends "
+                    f"nothing itself; cap the steps it runs, the run budget, or "
+                    f"accept_config.max_cost_usd instead"
+                )
         if step.timeout <= 0:
             errors.append(
                 f"Step '{step.id}' timeout must be > 0, got {step.timeout}"

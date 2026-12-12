@@ -99,6 +99,10 @@ class StepResult:
     # is ALSO folded into cost_usd so the existing budget guard sees real
     # money without needing to learn a second field.
     payment_usd: float = 0.0
+    # True when a cost cap stopped or refused this step. Such a failure is
+    # never retried and never routed to a fallback prompt: both would spend
+    # more of a budget that is already gone.
+    budget_stop: bool = False
 
 
 @dataclass
@@ -158,6 +162,9 @@ class RunContext:
         default_factory=dict,
         repr=False,
     )
+    # What max_cost_usd is, for error messages: the run budget, or the share of
+    # it a fan-out child, loop iteration or race branch was given.
+    budget_label: str = field(default="run budget", repr=False)
 
     def with_item(self, item: Any, index: int) -> RunContext:
         """Create a child context for a parallel_over item.
@@ -479,6 +486,21 @@ async def resolve_storage_refs(
 # steps share one context but each runs in its own asyncio task.
 _CURRENT_STEP_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
     "sandcastle_current_step_id", default=""
+)
+
+# Budget bookkeeping for the attempt in flight (design note 049). A step's
+# cost reaches context.costs only once, after its last attempt, so the money
+# its earlier attempts spent - and the money an enclosing composite (accept,
+# loop, race) has spent in its own pending attempt - is invisible to
+# context.total_cost while the step runs. ContextVars for the same reason as
+# _CURRENT_STEP_ID: concurrent steps share one context.
+#   _STEP_SPENT_USD   - spent by earlier attempts of this step (its own cap)
+#   _PENDING_COST_USD - all spend not yet in context.costs (the run budget)
+_STEP_SPENT_USD: contextvars.ContextVar[float] = contextvars.ContextVar(
+    "sandcastle_step_spent_usd", default=0.0
+)
+_PENDING_COST_USD: contextvars.ContextVar[float] = contextvars.ContextVar(
+    "sandcastle_pending_cost_usd", default=0.0
 )
 
 
@@ -1192,6 +1214,127 @@ def _check_budget(context: RunContext, additional_cost_usd: float = 0.0) -> str 
     if ratio >= 0.8:
         return "warning"
     return None
+
+
+# A positive budget no real call fits in. _check_budget reads 0 and None as
+# "unlimited", so a child of an exhausted run must get this, never 0.
+_EXHAUSTED_BUDGET_USD = 1e-9
+
+# Types refused outright once the budget is gone: each attempt makes a model
+# call or runs an agent. http, openclaw and tool are refused only when their
+# config says they pay (see _refuse_exhausted_call); a free GET still runs.
+_PAID_CALL_TYPES = frozenset(
+    {"llm", "classify", "browser", "computer-use", "agent", "managed-agent", "acp", "report"}
+)
+
+
+def _remaining_run_budget(
+    context: RunContext, pending_usd: float = 0.0
+) -> float | None:
+    """What is left of ``context``'s budget for a child, after ``pending_usd``.
+
+    Unlimited budgets (None, <= 0) pass through unchanged. An exhausted one
+    comes back as _EXHAUSTED_BUDGET_USD, so the child refuses its first paid
+    call instead of running unlimited.
+    """
+    if context.max_cost_usd is None or context.max_cost_usd <= 0:
+        return context.max_cost_usd
+    remaining = context.max_cost_usd - context.total_cost - pending_usd
+    # NaN compares False: an unreadable spend counts as exhausted.
+    return remaining if remaining > _EXHAUSTED_BUDGET_USD else _EXHAUSTED_BUDGET_USD
+
+
+def _step_cost_cap(step: StepDefinition) -> float | None:
+    cap = getattr(step, "max_cost_usd", None)
+    return cap if cap is not None and cap > 0 else None
+
+
+def _call_cap(
+    step: StepDefinition,
+    context: RunContext,
+    step_spent: float | None = None,
+    pending: float | None = None,
+) -> tuple[float | None, str]:
+    """The most the step's next paid call may spend, and where that comes from.
+
+    The smaller of (a) the step's max_cost_usd minus what its earlier attempts
+    spent and (b) the run budget (or this context's share of it) minus
+    everything already spent, pending attempts included. ``(None, "")`` when
+    neither applies. The source string is shown in errors.
+    """
+    import math
+
+    step_spent = _STEP_SPENT_USD.get() if step_spent is None else step_spent
+    pending = _PENDING_COST_USD.get() if pending is None else pending
+    best: float | None = None
+    source = ""
+    cap = _step_cost_cap(step)
+    if cap is not None:
+        best = cap - step_spent
+        source = f"step max_cost_usd ${cap:.4f}"
+        if step_spent:
+            source += f" minus ${step_spent:.4f} spent by earlier attempts"
+    if context.max_cost_usd is not None and context.max_cost_usd > 0:
+        spent = context.total_cost + pending
+        left = context.max_cost_usd - spent
+        if math.isnan(left):
+            left = 0.0
+        if best is None or left < best:
+            best = left
+            source = (
+                f"{context.budget_label} ${context.max_cost_usd:.4f} minus "
+                f"${spent:.4f} already spent"
+            )
+    return best, source
+
+
+def _budget_stop_message(
+    step: StepDefinition, spent: float, cap: float | None, source: str
+) -> str:
+    cap_text = f"${cap:.4f}" if cap is not None else "its max_budget_usd"
+    return (
+        f"Step '{step.id}' stopped at its cost cap: spent ${spent:.4f} against "
+        f"a cap of {cap_text} ({source or 'runner cap'}); not retried"
+    )
+
+
+def _budget_refusal(
+    step: StepDefinition, cap: float, source: str, parallel_index: int | None
+) -> StepResult:
+    return StepResult(
+        step_id=step.id,
+        parallel_index=parallel_index,
+        status="failed",
+        error=(
+            f"Step '{step.id}' was not started: no budget left "
+            f"({source}; ${max(cap, 0.0):.4f} remaining)"
+        ),
+        retryable=False,
+        budget_stop=True,
+    )
+
+
+def _refuse_exhausted_call(
+    step: StepDefinition, context: RunContext, parallel_index: int | None
+) -> StepResult | None:
+    """Refuse a paid hybrid step whose budget is already used up.
+
+    ``standard`` steps are checked inside _execute_step_once instead, after the
+    cache and cassette lookups, so a free cache hit is still served.
+    """
+    paid = step.type in _PAID_CALL_TYPES
+    if step.type == "http":
+        paid = _payment_possible(step)
+    elif step.type == "openclaw":
+        paid = bool(getattr(step.openclaw_config, "cost_per_call", 0.0))
+    elif step.type == "tool":
+        paid = bool(getattr(step.tool_config, "cost_per_call", 0.0))
+    if not paid:
+        return None
+    cap, source = _call_cap(step, context)
+    if cap is None or cap > _EXHAUSTED_BUDGET_USD:
+        return None
+    return _budget_refusal(step, cap, source, parallel_index)
 
 
 def _fan_out_child_budget(max_cost_usd: float | None, item_count: int) -> float | None:
@@ -1982,6 +2125,9 @@ async def _execute_step_with_retry_inner(
     max_attempts = step.retry.max_attempts if step.retry else 1
     backoff = step.retry.backoff if step.retry else "exponential"
     total_attempt_cost_usd = 0.0
+    # Spend of enclosing composites that is not in context.costs yet.
+    outer_pending_usd = _PENDING_COST_USD.get()
+    step_cap = _step_cost_cap(step)
 
     # Record step as running
     await _save_run_step(
@@ -2025,8 +2171,18 @@ async def _execute_step_with_retry_inner(
 
     try:
         for attempt in range(1, max_attempts + 1):
+            _spent_token = _STEP_SPENT_USD.set(total_attempt_cost_usd)
+            _pending_token = _PENDING_COST_USD.set(outer_pending_usd + total_attempt_cost_usd)
             try:
-                if step.type in _HYBRID_STEP_TYPES:
+                refused = (
+                    _refuse_exhausted_call(step, context, parallel_index)
+                    if step.type in _HYBRID_STEP_TYPES
+                    else None
+                )
+                if refused is not None:
+                    result = refused
+                    result.attempt = attempt
+                elif step.type in _HYBRID_STEP_TYPES:
                     result = await _execute_step_by_type(
                         step,
                         context,
@@ -2057,6 +2213,9 @@ async def _execute_step_with_retry_inner(
                     error=str(exc),
                     attempt=attempt,
                 )
+            finally:
+                _PENDING_COST_USD.reset(_pending_token)
+                _STEP_SPENT_USD.reset(_spent_token)
             if result.status == "completed" and not result.policies_applied:
                 result = await _apply_step_policies(step, context, result)
                 result.output = _truncate_output(result.output)
@@ -2065,6 +2224,35 @@ async def _execute_step_with_retry_inner(
                     for target, target_output in result.policy_outputs.items()
                 }
             total_attempt_cost_usd += result.cost_usd
+
+            if result.budget_stop and attempt > 1 and result.cost_usd < total_attempt_cost_usd:
+                result.error = (
+                    f"{result.error} (step total ${total_attempt_cost_usd:.4f} "
+                    f"over {attempt} attempt(s))"
+                )
+            # Per-step max_cost_usd, summed over attempts. Checked after the
+            # attempt returns, so a call can overshoot it by its own cost; a
+            # step that lands over its cap fails (the money is spent, but the
+            # step did not keep to its contract) and is never retried.
+            if step_cap is not None and not result.budget_stop:
+                if result.status == "completed" and total_attempt_cost_usd > step_cap:
+                    result.status = "failed"
+                    result.output = None
+                    result.policy_outputs = {}
+                    result.error = (
+                        f"Step '{step.id}' spent ${total_attempt_cost_usd:.4f} across "
+                        f"{attempt} attempt(s), over its max_cost_usd ${step_cap:.4f}"
+                    )
+                    result.retryable = False
+                    result.budget_stop = True
+                elif result.status != "completed" and total_attempt_cost_usd >= step_cap:
+                    result.error = (
+                        f"{result.error} (not retried: {attempt} attempt(s) spent "
+                        f"${total_attempt_cost_usd:.4f} of the step's max_cost_usd "
+                        f"${step_cap:.4f})"
+                    )
+                    result.retryable = False
+                    result.budget_stop = True
 
             if result.status == "completed":
                 result.cost_usd = total_attempt_cost_usd
@@ -2207,19 +2395,28 @@ async def _execute_step_with_retry_inner(
             # attempt is affordable.  The result is appended to context.costs
             # by the caller exactly once, so project that pending aggregate
             # here instead of mutating shared context during retries.
-            budget_status = _check_budget(context, total_attempt_cost_usd)
+            budget_status = _check_budget(context, outer_pending_usd + total_attempt_cost_usd)
 
             # Terminal failure: exhausted retries, deterministic error, or no
-            # remaining budget.  Fallback routing remains available in all
-            # three cases, matching the classic on_failure semantics.
+            # remaining budget.  Fallback routing remains available for the
+            # first two; with no budget left it would be one more paid call.
             if attempt >= max_attempts or not retryable or budget_status == "exceeded":
                 on_failure = getattr(step.retry, "on_failure", "abort")
 
-                # Try fallback prompt if configured
-                if on_failure == "fallback" and step.fallback and step.fallback.prompt:
+                # Try fallback prompt if configured - but not on a budget stop
+                # or an exhausted run budget: the fallback is another paid call.
+                if (
+                    on_failure == "fallback"
+                    and step.fallback
+                    and step.fallback.prompt
+                    and not result.budget_stop
+                    and budget_status != "exceeded"
+                ):
                     logger.info(f"Step '{step.id}' failed, trying fallback prompt")
                     fallback_result = await _execute_fallback(
-                        step, context, sandbox, storage, parallel_index, attempt
+                        step, context, sandbox, storage, parallel_index, attempt,
+                        spent_usd=total_attempt_cost_usd,
+                        pending_usd=outer_pending_usd + total_attempt_cost_usd,
                     )
                     if fallback_result.status == "completed":
                         fallback_result = await _apply_step_policies(
@@ -2261,6 +2458,8 @@ async def _execute_step_with_retry_inner(
                         _otel_span_exited = True
                         _step_span_cm.__exit__(None, None, None)
                         return fallback_result
+                    # A failed fallback can still have been billed.
+                    total_attempt_cost_usd += fallback_result.cost_usd
 
                 logger.warning(f"Step '{step.id}' failed after {attempt} attempt(s): {result.error}")
                 result.cost_usd = total_attempt_cost_usd
@@ -2345,8 +2544,14 @@ async def _execute_fallback(
     storage: StorageBackend,
     parallel_index: int | None = None,
     attempt: int = 1,
+    spent_usd: float = 0.0,
+    pending_usd: float = 0.0,
 ) -> StepResult:
-    """Execute the fallback prompt for a step."""
+    """Execute the fallback prompt for a step.
+
+    ``spent_usd`` is what the step's attempts spent, ``pending_usd`` all spend
+    not yet in context.costs; the fallback call is capped by what remains.
+    """
     started_at = datetime.now(timezone.utc)
     try:
         prompt = resolve_templates(step.fallback.prompt, context, step.depends_on)
@@ -2359,9 +2564,26 @@ async def _execute_fallback(
             "max_turns": step.max_turns,
             "timeout": step.timeout,
         }
+        call_cap, cap_source = _call_cap(step, context, spent_usd, pending_usd)
+        if call_cap is not None:
+            if call_cap <= _EXHAUSTED_BUDGET_USD:
+                return _budget_refusal(step, call_cap, cap_source, parallel_index)
+            request["max_budget_usd"] = call_cap
 
         logger.info(f"Executing fallback for step '{step.id}' (model={step.fallback.model})")
         result = await sandbox.query(request)
+        if getattr(result, "budget_exceeded", False) is True:
+            return StepResult(
+                step_id=step.id,
+                parallel_index=parallel_index,
+                cost_usd=result.total_cost_usd,
+                duration_seconds=(datetime.now(timezone.utc) - started_at).total_seconds(),
+                status="failed",
+                error=_budget_stop_message(step, result.total_cost_usd, call_cap, cap_source),
+                attempt=attempt,
+                retryable=False,
+                budget_stop=True,
+            )
         output = result.structured_output if result.structured_output else result.text
         if isinstance(output, str):
             text = output.strip()
@@ -2947,12 +3169,24 @@ async def _execute_step_once(
             )
         context._seen_prompt_hashes.add(prompt_hash)
 
+        # The agent's cost cap while it runs: the smaller of the step's own
+        # max_cost_usd (minus earlier attempts) and what remains of the run
+        # budget or this context's share of it. No call once it is used up.
+        call_cap, cap_source = _call_cap(step, context)
+        if call_cap is not None and call_cap <= _EXHAUSTED_BUDGET_USD:
+            refused = _budget_refusal(step, call_cap, cap_source, parallel_index)
+            refused.attempt = attempt
+            refused.input_prompt = resolved_input_prompt
+            return refused
+
         request: dict[str, Any] = {
             "prompt": prompt,
             "model": effective_model,
             "max_turns": effective_max_turns,
             "timeout": step.timeout,
         }
+        if call_cap is not None:
+            request["max_budget_usd"] = call_cap
         if step.output_schema:
             request["output_format"] = {
                 "type": "json_schema",
@@ -2983,6 +3217,23 @@ async def _execute_step_once(
                 f"Step '{step.id}' exceeded hard timeout of {_hard_timeout}s"
             )
         query_cost_usd = result.total_cost_usd
+
+        # The runner stopped at max_budget_usd: a failure that keeps the
+        # partial spend, never retried (the cap would stop the retry too).
+        if getattr(result, "budget_exceeded", False) is True:
+            return StepResult(
+                step_id=step.id,
+                parallel_index=parallel_index,
+                cost_usd=query_cost_usd,
+                duration_seconds=(datetime.now(timezone.utc) - started_at).total_seconds(),
+                status="failed",
+                error=_budget_stop_message(step, query_cost_usd, call_cap, cap_source),
+                attempt=attempt,
+                input_prompt=resolved_input_prompt,
+                model=effective_model,
+                retryable=False,
+                budget_stop=True,
+            )
 
         # Save routing decision to DB
         if routing_decision:
@@ -3511,7 +3762,9 @@ async def _execute_sub_workflow_step(
         elif not isinstance(items, list):
             items = [items]
         semaphore = asyncio.Semaphore(step.sub_workflow.max_concurrent)
-        child_budget = _fan_out_child_budget(context.max_cost_usd, len(items))
+        child_budget = _fan_out_child_budget(
+            _remaining_run_budget(context, _PENDING_COST_USD.get()), len(items)
+        )
 
         async def run_sub(item: Any, index: int) -> WorkflowResult:
             async with semaphore:
@@ -3590,7 +3843,7 @@ async def _execute_sub_workflow_step(
             run_id=sub_run_id,
             storage=storage,
             depth=depth + 1,
-            max_cost_usd=context.max_cost_usd,
+            max_cost_usd=_remaining_run_budget(context, _PENDING_COST_USD.get()),
             admin_trusted=context.admin_trusted,
             tenant_id=context.tenant_id,
             effect_scope_id=_child_effect_scope(
@@ -7265,24 +7518,36 @@ async def _execute_loop_step(
                     status="failed",
                 )
             child_context = context.with_item(item, i)
+            # The iteration's budget is what is left after everything this
+            # loop (and its earlier attempts) already spent; within the
+            # iteration the sub-steps' costs are booked on child_context.
+            child_context.max_cost_usd = _remaining_run_budget(
+                context, _PENDING_COST_USD.get() + total_cost
+            )
+            child_context.budget_label = "run budget left for this loop iteration"
+            _loop_pending_token = _PENDING_COST_USD.set(0.0)
 
-            for sub_step_id in cfg.step_ids:
-                try:
-                    sub_step = workflow.get_step(sub_step_id)
-                except ValueError:
-                    continue
+            try:
+                for sub_step_id in cfg.step_ids:
+                    try:
+                        sub_step = workflow.get_step(sub_step_id)
+                    except ValueError:
+                        continue
 
-                sub_result = await execute_step_with_retry(
-                    sub_step,
-                    child_context,
-                    sandbox,
-                    storage,
-                    workflow=workflow,
-                    depth=depth,
-                )
-                child_context.step_outputs[sub_step_id] = sub_result.output
-                child_context.step_results[sub_step_id] = sub_result
-                total_cost += sub_result.cost_usd
+                    sub_result = await execute_step_with_retry(
+                        sub_step,
+                        child_context,
+                        sandbox,
+                        storage,
+                        workflow=workflow,
+                        depth=depth,
+                    )
+                    child_context.step_outputs[sub_step_id] = sub_result.output
+                    child_context.step_results[sub_step_id] = sub_result
+                    child_context.costs.append(sub_result.cost_usd)
+                    total_cost += sub_result.cost_usd
+            finally:
+                _PENDING_COST_USD.reset(_loop_pending_token)
 
             # Mid-loop budget enforcement. execute_step_with_retry returns cost in
             # the StepResult but does not append to context.costs (that happens once
@@ -7292,7 +7557,7 @@ async def _execute_loop_step(
             # whole loop finishes. We must not append to context.costs here or the
             # loop cost would be double-counted when the loop StepResult is handled.
             if context.max_cost_usd is not None and context.max_cost_usd > 0:
-                projected = context.total_cost + total_cost
+                projected = context.total_cost + _PENDING_COST_USD.get() + total_cost
                 if projected >= context.max_cost_usd:
                     logger.warning(
                         "Loop step '%s' aborted at iteration %d: projected cost "
@@ -7385,9 +7650,16 @@ async def _execute_race_step(
     # cancelled after another branch requests approval.
     branch_costs: dict[int, float] = {}
     tasks: dict[asyncio.Task, int] = {}
+    # Branches run at once and losers are paid too, so each branch gets an
+    # equal share of what is left, the way fan-out children do.
+    branch_budget = _fan_out_child_budget(
+        _remaining_run_budget(context, _PENDING_COST_USD.get()), len(cfg.branches)
+    )
     try:
         async def run_branch(branch_idx: int, branch_steps: list[str]) -> dict:
             """Execute a sequence of steps and return the last output."""
+            # Own task: the share above already excludes the pending spend.
+            _PENDING_COST_USD.set(0.0)
             branch_context = RunContext(
                 run_id=context.run_id,
                 input=dict(context.input),
@@ -7395,7 +7667,8 @@ async def _execute_race_step(
                 step_results=copy.deepcopy(context.step_results),
                 costs=[],
                 status=context.status,
-                max_cost_usd=context.max_cost_usd,
+                max_cost_usd=branch_budget,
+                budget_label=f"race branch share (1/{len(cfg.branches)} of the remaining run budget)",
                 workflow_name=context.workflow_name,
                 default_tools=context.default_tools,
                 memories=list(context.memories),
@@ -7441,6 +7714,7 @@ async def _execute_race_step(
                     raise
                 branch_context.step_outputs[sub_step_id] = sub_result.output
                 branch_context.step_results[sub_step_id] = sub_result
+                branch_context.costs.append(sub_result.cost_usd)
                 branch_cost += sub_result.cost_usd
                 # Update shared tracker after each sub-step so partial
                 # costs from cancelled branches are not lost
@@ -8205,6 +8479,7 @@ async def _accept_judge_round(
     cfg: AcceptConfig,
     context: RunContext,
     round_no: int,
+    spent_usd: float = 0.0,
 ) -> dict:
     """Run one round of judging: checks first, then judges only if needed.
 
@@ -8281,6 +8556,25 @@ async def _accept_judge_round(
     judge_records: list[dict] = []
     total_cost = 0.0
     for judge in cfg.judges:
+        # No judge is paid once the accept budget or the run budget is used
+        # up (``spent_usd`` is this accept step's spend before the round).
+        # A judge that did not run has not approved anything: fail closed.
+        budget_gone = ""
+        accept_spent = spent_usd + total_cost
+        if cfg.max_cost_usd > 0 and accept_spent >= cfg.max_cost_usd:
+            budget_gone = f"accept budget ${cfg.max_cost_usd:.4f} used up"
+        elif _check_budget(context, _PENDING_COST_USD.get() + accept_spent) == "exceeded":
+            budget_gone = f"{context.budget_label} ${context.max_cost_usd:.4f} used up"
+        if budget_gone:
+            judge_records.append({
+                "name": judge.name,
+                "model": judge.model,
+                "verdict": "rejected",
+                "reason": f"judge not run: {budget_gone}",
+                "cost_usd": 0.0,
+                "error": "budget",
+            })
+            continue
         # Each judge gets its own rubric, so each gets its own prompt.
         judge_prompt = _build_judge_prompt(judge, target_texts, check_records)
         record = await _run_accept_judge(judge, judge_prompt, step.timeout)
@@ -8400,7 +8694,7 @@ async def _execute_accept_step(
                     error="Run cancelled during accept",
                 )
 
-            evidence = await _accept_judge_round(step, cfg, context, round_no)
+            evidence = await _accept_judge_round(step, cfg, context, round_no, total_cost)
             total_cost += evidence.get("cost_usd", 0.0)
             rounds.append(evidence)
 
@@ -8419,7 +8713,7 @@ async def _execute_accept_step(
             # Bound 3: the run budget, projected the way the loop step does it -
             # this step's cost is not in context.costs until it returns.
             if context.max_cost_usd is not None and context.max_cost_usd > 0:
-                projected = context.total_cost + total_cost
+                projected = context.total_cost + _PENDING_COST_USD.get() + total_cost
                 if projected >= context.max_cost_usd:
                     stop_reason = (
                         f"run budget ${context.max_cost_usd:.4f} reached after "
@@ -8427,17 +8721,26 @@ async def _execute_accept_step(
                     )
                     break
 
-            total_cost += await _accept_rework_targets(
-                step,
-                cfg,
-                context,
-                sandbox,
-                storage,
-                workflow,
-                depth,
-                evidence.get("reason", ""),
-                round_no + 1,
+            # The re-run targets are capped by what is left after this accept
+            # step's own judging so far, which is not in context.costs yet.
+            _accept_pending_token = _PENDING_COST_USD.set(
+                _PENDING_COST_USD.get() + total_cost
             )
+            try:
+                rework_cost = await _accept_rework_targets(
+                    step,
+                    cfg,
+                    context,
+                    sandbox,
+                    storage,
+                    workflow,
+                    depth,
+                    evidence.get("reason", ""),
+                    round_no + 1,
+                )
+            finally:
+                _PENDING_COST_USD.reset(_accept_pending_token)
+            total_cost += rework_cost
 
         decision = evidence.get("decision", "rejected")
         reason = evidence.get("reason", "no verdict was reached")
@@ -8901,7 +9204,7 @@ async def _execute_delegate_step(
                     plan=sub_plan,
                     input_data=sub_context.input,
                     storage=storage,
-                    max_cost_usd=context.max_cost_usd,
+                    max_cost_usd=_remaining_run_budget(context, _PENDING_COST_USD.get()),
                     depth=depth + 1,
                     admin_trusted=context.admin_trusted,
                     tenant_id=context.tenant_id,
@@ -10469,6 +10772,11 @@ async def _prepare_and_run_step(
     privacy_router: Any = None,
 ) -> None:
     """Execute one step, update context in place. Raises on abort failure."""
+    # This runs as its own scheduler task. A child workflow's scheduler task
+    # inherits the parent step's pending spend, which the child's budget
+    # already excludes - start from zero so it is not counted twice.
+    _PENDING_COST_USD.set(0.0)
+    _STEP_SPENT_USD.set(0.0)
     step = workflow.get_step(step_id)
     overrides = (step_overrides or {}).get(step_id)
     use_dead_letter = workflow.on_failure and workflow.on_failure.dead_letter
@@ -10636,11 +10944,14 @@ async def _prepare_and_run_step(
             items = []
         elif not isinstance(items, list):
             items = [items]
-        child_budget = _fan_out_child_budget(context.max_cost_usd, len(items))
+        # Each child gets an equal share of what is LEFT of the budget, not of
+        # the whole budget: the children cannot see what was spent before.
+        child_budget = _fan_out_child_budget(_remaining_run_budget(context), len(items))
 
         def child_context(item: Any, index: int) -> RunContext:
             child = context.with_item(item, index)
             child.max_cost_usd = child_budget
+            child.budget_label = f"fan-out share (1/{len(items)} of the remaining run budget)"
             return child
 
         is_hybrid = step.type in _HYBRID_STEP_TYPES
