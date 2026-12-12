@@ -410,29 +410,33 @@ class TestEmergencyStopAtomicity:
             async def _run_wf():
                 wf = _make_wf(risk_level="minimal")
                 plan = build_plan(wf)
-                mock_sb = MagicMock(spec=SandshoreRuntime)
-                with (
-                    patch("sandcastle.engine.executor._save_run_step", new_callable=AsyncMock),
-                    patch("sandcastle.engine.executor._save_checkpoint", new_callable=AsyncMock),
-                    patch("sandcastle.engine.executor._get_cached_result", new_callable=AsyncMock, return_value=None),
-                    patch("sandcastle.engine.executor._save_to_cache", new_callable=AsyncMock),
-                    patch("sandcastle.engine.executor._emit_audit_event", new_callable=AsyncMock),
-                    patch("sandcastle.engine.executor.get_sandshore_runtime", return_value=mock_sb),
-                    patch("sandcastle.engine.storage.create_storage", return_value=MagicMock()),
-                    patch("sandcastle.config.settings") as mock_settings,
-                ):
-                    mock_settings.compliance_mode = ""
-                    mock_settings.max_workflow_depth = 5
-                    mock_settings.redis_url = ""
-                    mock_settings.privacy_enabled = False
-                    mock_settings.otel_enabled = False
-                    mock_settings.memory_enabled = False
-                    mock_settings.is_local_mode = True
-                    return await execute_workflow(
-                        workflow=wf, plan=plan, input_data={}, run_id=str(uuid.uuid4())
-                    )
+                return await execute_workflow(
+                    workflow=wf, plan=plan, input_data={}, run_id=str(uuid.uuid4())
+                )
 
-            results = await asyncio.gather(*[_run_wf() for _ in range(3)])
+            # Patched once around all three runs. Each run patching the same
+            # globals for itself only unwinds correctly while the runs never
+            # interleave; once they do, a mock is restored over the real object
+            # and leaks into every later test.
+            mock_sb = MagicMock(spec=SandshoreRuntime)
+            with (
+                patch("sandcastle.engine.executor._save_run_step", new_callable=AsyncMock),
+                patch("sandcastle.engine.executor._save_checkpoint", new_callable=AsyncMock),
+                patch("sandcastle.engine.executor._get_cached_result", new_callable=AsyncMock, return_value=None),
+                patch("sandcastle.engine.executor._save_to_cache", new_callable=AsyncMock),
+                patch("sandcastle.engine.executor._emit_audit_event", new_callable=AsyncMock),
+                patch("sandcastle.engine.executor.get_sandshore_runtime", return_value=mock_sb),
+                patch("sandcastle.engine.storage.create_storage", return_value=MagicMock()),
+                patch("sandcastle.config.settings") as mock_settings,
+            ):
+                mock_settings.compliance_mode = ""
+                mock_settings.max_workflow_depth = 5
+                mock_settings.redis_url = ""
+                mock_settings.privacy_enabled = False
+                mock_settings.otel_enabled = False
+                mock_settings.memory_enabled = False
+                mock_settings.is_local_mode = True
+                results = await asyncio.gather(*[_run_wf() for _ in range(3)])
             assert all(r.status == "cancelled" for r in results)
         finally:
             await clear_emergency_stop_local()
