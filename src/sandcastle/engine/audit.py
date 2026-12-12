@@ -1,4 +1,10 @@
-"""Tamper-evident audit trail with SHA-256 hash chain."""
+"""Audit trail with a SHA-256 hash chain.
+
+The chain is unkeyed and stored in the database it protects: on its own it
+detects changes by parties WITHOUT database write access only. Sealing,
+signing and anchoring outside the database live in engine/audit_anchor.py
+(design 049); tests/test_audit_threat_model.py documents the gap.
+"""
 
 from __future__ import annotations
 

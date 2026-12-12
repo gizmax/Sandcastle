@@ -936,7 +936,7 @@ class WorkflowVersion(Base):
 
 
 class AuditEvent(Base):
-    """Tamper-evident audit log entry with SHA-256 hash chain."""
+    """Audit log entry in a SHA-256 hash chain (what it proves: engine/audit.py)."""
 
     __tablename__ = "audit_events"
     __table_args__ = (
@@ -964,6 +964,44 @@ class AuditEvent(Base):
     )
 
     run: Mapped[Run | None] = relationship(foreign_keys=[run_id])
+
+
+class AuditCheckpoint(Base):
+    """A seal over an audit chain at a point in time (design 049).
+
+    Every checkpoint links to the previous one through ``prev_checkpoint_hash``
+    in a single instance-level sequence (``seq``), so removing a run's
+    checkpoint - or the run itself - leaves a gap in the sequence. ``run_id``
+    is deliberately a plain string without a foreign key: deleting a run must
+    not cascade into, or null out, the evidence that it existed.
+    ``sealed_at`` is stored as the exact ISO string that was hashed.
+    """
+
+    __tablename__ = "audit_checkpoints"
+    __table_args__ = (
+        Index("ix_audit_checkpoints_run_id", "run_id"),
+        Index("ix_audit_checkpoints_scope", "scope"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    tenant_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reason: Mapped[str] = mapped_column(String(100), nullable=False)
+    event_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    head_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    prev_checkpoint_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    checkpoint_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    sealed_at: Mapped[str] = mapped_column(String(40), nullable=False)
+    signature_alg: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    signature_key_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    signature: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # "none" (no sink configured), "pending", "anchored", "unanchored"
+    anchor_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="none", server_default="none"
+    )
+    anchors: Mapped[dict | None] = mapped_column(JSONB_PG, nullable=True)
 
 
 class HubSubmission(Base):

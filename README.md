@@ -1,6 +1,6 @@
 # Sandcastle
 
-**Build once. Run anywhere.** Sandcastle is an open-source, production-ready orchestrator for AI agents. **Describe a workflow in plain English and it builds it** (or write the YAML yourself); run it on **any model** — Claude, GPT, Mistral, or a local model on your own box — and move between them with one line; deploy it **your way** — cloud, your own server, fully air-gapped, or EU-only; and it **gets better over time**, on its own. Local models run at `$0/run` with hard data-residency enforcement and a tamper-evident audit trail; the cloud is there too, with 8 providers and auto-failover, 26 step types, verified templates, and a full dashboard. Sovereign by default. European-built.
+**Build once. Run anywhere.** Sandcastle is an open-source, production-ready orchestrator for AI agents. **Describe a workflow in plain English and it builds it** (or write the YAML yourself); run it on **any model** — Claude, GPT, Mistral, or a local model on your own box — and move between them with one line; deploy it **your way** — cloud, your own server, fully air-gapped, or EU-only; and it **gets better over time**, on its own. Local models run at `$0/run` with hard data-residency enforcement and a hash-chained audit trail you can sign and anchor outside the database; the cloud is there too, with 8 providers and auto-failover, 26 step types, verified templates, and a full dashboard. Sovereign by default. European-built.
 
 [![PyPI](https://img.shields.io/badge/PyPI-v0.47.0-blue?style=flat-square)](https://pypi.org/project/sandcastle-ai/0.47.0/)
 [![License: BSL 1.1](https://img.shields.io/badge/License-BSL_1.1-blue.svg)](LICENSE)
@@ -15,7 +15,7 @@
 > This release rebuilds the whole experience around that loop — and adds the machinery behind it:
 >
 > - **The Omnibox.** The dashboard opens with one input: *"What should your agent do?"* Describe a task, Sandcastle generates the workflow, you run it (also one keystroke away with `⌘K`).
-> - **The Black Box.** A tamper-evident, signed hash-chain over every recorded run, a `black_box` compliance mode, and `sandcastle audit verify` — a replayable, verifiable audit trail for the EU AI Act era.
+> - **The Black Box.** A signed hash-chain over every recorded run (tamper-evident to anyone without the audit key; add signed checkpoints and an external anchor for insiders), a `black_box` compliance mode, and `sandcastle audit verify` — a replayable, verifiable audit trail for the EU AI Act era.
 > - **The Architect.** Generate → run → judge → refine until the workflow actually works, then ship it with a recorded cassette as a **Proven** template.
 > - **Self-Healing Workflows, the Model Time Machine, and Sandcastle Mesh.** Failed runs diagnose and patch themselves behind an approval gate; replay your *real* workload against a new model for a quality/cost/latency delta; route steps by capability (`requires: [gpu, browser]`) across your own machines.
 > - **A self-explanatory builder, Night Shift, Mission Control,** and **verified template bundles (`.sctpl`)** with replayable proofs.
@@ -103,7 +103,7 @@
 - **Local-first execution.** NVIDIA NIM, Ollama, and oMLX are first-class providers at `region=local`. Spark Mode auto-detects an NVIDIA DGX Spark and flips to local-first defaults with no flags. Air-gap friendly by design.
 - **$0 runs on your hardware.** Inference on your own silicon is metered at `$0.00/run`. No egress, no per-token bill.
 - **Hard data-residency enforcement.** Set `data_residency=local` (or `eu`) and the engine raises before any step could route data off-box - enforcement in the executor, not a policy PDF.
-- **Replayable, auditable runs.** SHA-256 hash-chained audit trail on every run, plus deterministic cassettes: record once, replay offline at $0, identically, with a tamper-evident signature. Audit-ready for the EU AI Act era.
+- **Replayable, auditable runs.** SHA-256 hash-chained audit trail on every run, sealed by a checkpoint when the run ends (Ed25519-signed and anchored outside the database when you configure it), plus deterministic cassettes: record once, replay offline at $0, identically, with a keyed signature. Audit-ready for the EU AI Act era.
 
 If your workloads live in regulated or sovereignty-sensitive environments - public sector, healthcare, finance - this is the difference between "we have a policy" and "the runtime physically cannot leak."
 
@@ -682,7 +682,7 @@ Once connected, ask your AI assistant to:
 | **Pre-run cost estimation** (`POST /runs/estimate`) | Yes |
 | **Cost-latency optimizer (SLO-based routing)** | Yes |
 | **EU AI Act compliance** (risk classification, transparency reports, Annex IV) | Yes |
-| **Tamper-evident audit trail** (SHA-256 hash chain) | Yes |
+| **Tamper-evident audit trail** (SHA-256 hash chain; against DB-write insiders only with signed checkpoints + an external anchor) | Yes |
 | **OpenTelemetry instrumentation** (workflow + step spans) | Yes |
 | **Browser modes** (LightPanda headless, Browserbase cloud) | Yes |
 | **Concurrency control** (rate limiter, semaphores) | Yes |
@@ -1473,7 +1473,26 @@ Sets a Redis/in-memory flag checked by the executor. All active runs are cancell
 
 ## Tamper-Evident Audit Trail
 
-Every significant event in Sandcastle is appended to a tamper-evident audit log. Each entry is chained to the previous using SHA-256 hashes (`entry_hash` covers the event content; `prev_hash` is the hash of the preceding entry), making retroactive modification detectable.
+Every significant event in Sandcastle is appended to a hash-chained audit log. Each entry is chained to the previous using SHA-256 hashes (`entry_hash` covers the event content; `prev_hash` is the hash of the preceding entry), so a change to one entry breaks every hash after it.
+
+**What that does and does not prove.** The chain is stored in the same database it protects, and the hash is unkeyed. By default it detects changes made by anyone *without* write access to that database (a bad restore, a tool that edits rows, a reader who cannot write). It does **not** detect an insider with database write access: they can rewrite an event and recompute every hash, delete a run's whole chain, or cut off its tail, and the chain still verifies. To close that gap, Sandcastle seals each run's chain with a **checkpoint** when the run ends, links all checkpoints into one instance-level sequence, can **sign** them with an Ed25519 key that never touches the database, and can **anchor** them outside it:
+
+| Configuration | Rewrite of a run (T1) | Deleted run (T2) | Truncated tail (T3) |
+|---|---|---|---|
+| Default (unsigned checkpoints, receipt in the run response) | Only by a client that kept the receipt | Only by a client that kept the receipt | Only by a client that kept the receipt |
+| `SANDCASTLE_AUDIT_SIGNING_KEY` set (attacker lacks the key) | Detected, unless the run's checkpoint is the most recent one and is deleted too | Detected, unless it removes the most recent checkpoint(s) | Detected for sealed events |
+| Signing + `file`/`webhook` anchor (attacker cannot rewrite the anchor) | Detected | Detected | Detected for sealed events |
+
+None of this stops an attacker who controls the application server, the signing key and every anchor at once, and events appended after a run's last checkpoint are not protected until the next seal. Details and the full threat model: [`docs/design/049-audit-anchoring.md`](docs/design/049-audit-anchoring.md).
+
+```bash
+# .env - all optional; checkpoints are on by default, signing and anchors are off
+SANDCASTLE_AUDIT_SIGNING_KEY="$(sandcastle audit keygen)"   # or AUDIT_SIGNING_KEY_FILE=/run/secrets/audit.pem
+AUDIT_ANCHOR_SINKS=file,webhook
+AUDIT_ANCHOR_FILE_PATH=/mnt/worm/sandcastle-audit.jsonl     # another volume / WORM storage
+AUDIT_ANCHOR_WEBHOOK_URL=https://siem.example.com/sandcastle
+AUDIT_ANCHOR_FAILURE_POLICY=mark                            # or "log"
+```
 
 **Hooked events:** workflow submission, step start/complete/fail, approval decisions, admin actions (emergency stop, key rotation, bulk delete), and policy violations.
 
@@ -1483,22 +1502,35 @@ Every significant event in Sandcastle is appended to a tamper-evident audit log.
 |--------|----------|-------------|
 | `GET` | `/api/audit` | Paginated audit log (filterable by run, event type, date) |
 | `GET` | `/api/runs/{id}/audit` | Audit events for a specific run |
-| `GET` | `/api/audit/verify/{id}` | Verify hash chain integrity for an event |
+| `GET` | `/api/audit/verify/{id}` | Verify a run's chain against its checkpoints (and the file anchor, if configured) |
+| `POST` | `/api/audit/verify/{id}` | Same, against checkpoint receipts the caller kept (`{"receipts": [...]}`) |
+| `GET` | `/api/audit/checkpoints/verify` | Verify the instance-level checkpoint sequence |
 
 ```bash
-# Verify the hash chain for a run's audit events
-curl http://localhost:8080/api/audit/verify/run_abc123
-# Returns: { "valid": true, "chain_length": 12, "broken_at": null }
+curl http://localhost:8080/api/audit/verify/<run-id>
+# { "valid": true, "chain_length": 12, "broken_at": null,
+#   "status": "intact_unanchored", "report": { ... } }
+
+sandcastle audit verify <run-id> --anchor-file /mnt/worm/sandcastle-audit.jsonl \
+    --receipt receipt.json --public-key audit.pub.pem
+# exit 0 = intact and anchored, 2 = intact but unanchored, 1 = mismatch
+sandcastle audit checkpoints --anchor-file /mnt/worm/sandcastle-audit.jsonl
+sandcastle audit pubkey > audit.pub.pem
 ```
+
+`GET /api/runs/{id}` (and the sync run response and completion webhook) carries `audit_checkpoint`: the run's head hash, event count, checkpoint hash and signature. A client that stores it holds an anchor Sandcastle's database cannot rewrite.
 
 ---
 
 ## Black Box Flight Recorder
 
-A flight recorder for AI agents: every run becomes a signed, tamper-evident, replayable audit
-artifact. Built for teams that need to show exactly what their AI did, with cryptographic proof
-that the record has not been altered since the run - the kind of traceable, replayable record
-the EU AI Act expects from production AI systems.
+A flight recorder for AI agents: every run becomes a signed, replayable audit artifact.
+Built for teams that need to show exactly what their AI did, with cryptographic proof that the
+record has not been altered since the run by anyone who does not hold the audit key - the kind
+of traceable, replayable record the EU AI Act expects from production AI systems. The key is a
+shared HMAC secret held by the server, so whoever controls the server can re-sign a cassette;
+for proof against insiders, also enable signed checkpoints and an external anchor
+([Tamper-Evident Audit Trail](#tamper-evident-audit-trail)).
 
 Each recorded step is appended to a hash chain (`record_hash` = SHA-256 over the canonical
 record + `prev_hash`), and the chain head is signed with your audit key (HMAC-SHA256). Editing,
@@ -1538,8 +1570,8 @@ result = verify_cassette("run.cassette.json")
 print(result.status, result.chain_head, result.first_broken_index)
 ```
 
-Signatures embed their algorithm (`hmac-sha256` today), so asymmetric backends like Ed25519
-can be added without invalidating existing cassettes.
+Cassette signatures embed their algorithm (`hmac-sha256` today), so an asymmetric backend can be
+added without invalidating existing cassettes. Audit checkpoints already use Ed25519 (see above).
 
 ---
 

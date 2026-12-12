@@ -227,10 +227,15 @@ it from `HEAD`; every prior commit still contains it. An erasure request
 against the vault needs a history rewrite, not a delete.
 
 The mitigation for the first problem is that every vault commit SHA is appended
-to Sandcastle's audit hash chain as a `memory.vault.commit` event. That chain
-*is* tamper-evident (`verify_audit_chain` recomputes every link), so a rewritten
-vault no longer matches the SHA the chain recorded and the mismatch is
-detectable. It does not prevent the rewrite; it makes it visible.
+to Sandcastle's audit hash chain as a `memory.vault.commit` event.
+`verify_audit_chain` recomputes every link, so a rewritten vault no longer
+matches the SHA the chain recorded and the mismatch is detectable - by anyone
+who could not also rewrite the database. The chain lives in the database and
+is unkeyed: someone with write access to both the vault and the database can
+rewrite the recorded SHA and recompute the chain. Against that insider the
+SHA is only as good as the run's signed, externally anchored checkpoint
+(see [design 049](design/049-audit-anchoring.md)); the run's chain is sealed
+when the run ends. It does not prevent the rewrite; it makes it visible.
 
 The mitigation for the second problem is procedural, not technical: rewrite the
 history, then let the audit chain record that the pinned SHA no longer resolves.

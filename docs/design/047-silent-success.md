@@ -2,8 +2,10 @@
 
 A run that reports `completed` and a step that reports "1 reply created" are two
 claims. Sandcastle already writes three *independent* records of what actually
-happened - the step effect ledger (`run_step_effects`), the tamper-evident audit
-chain (`audit_events`), and the step rows themselves (`run_steps`) - and until
+happened - the step effect ledger (`run_step_effects`), the hash-chained audit
+log (`audit_events`; tamper-evident against an insider with database write
+access only once checkpoints are signed and anchored, see design 049), and the
+step rows themselves (`run_steps`) - and until
 now nothing has ever compared them. This is the sweep that does.
 
 It is a **report, never a repair**. Every finding says *"claim lacks evidence"*,

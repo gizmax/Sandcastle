@@ -1236,6 +1236,10 @@ def _run_local(
                         await session.commit()
             except Exception:
                 pass
+        # Let background audit anchoring finish before the loop closes.
+        from sandcastle.engine.audit_anchor import drain_anchor_tasks
+
+        await drain_anchor_tasks()
         return wf_result
 
     try:
@@ -5262,6 +5266,11 @@ def _cmd_audit_verify(args: argparse.Namespace) -> None:
     path = Path(args.target)
     if not path.exists():
         path = default_cassette_path(args.target)
+    if getattr(args, "db", False) or (not path.exists() and _is_uuid(args.target)):
+        # No cassette: verify the run's audit chain in the database against its
+        # checkpoints and anchors (design 049).
+        _cmd_audit_verify_db(args)
+        return
     if not path.exists():
         print(
             _color(f"No cassette found for '{args.target}' (looked at {path})", _C.RED),
@@ -5291,6 +5300,247 @@ def _cmd_audit_verify(args: argparse.Namespace) -> None:
     if v.reason:
         print(f"  Reason: {v.reason}")
     sys.exit(1)
+
+
+def _is_uuid(value: str) -> bool:
+    import uuid as _uuid
+
+    try:
+        _uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
+
+
+def _load_receipts(paths: list[str] | None) -> list[dict]:
+    """Read checkpoint receipts: a receipt object, a list of them, or a run
+    response (``audit_checkpoint`` at the top level or under ``data``)."""
+    import json as _json
+    from pathlib import Path
+
+    receipts: list[dict] = []
+    for p in paths or []:
+        try:
+            doc = _json.loads(Path(p).read_text())
+        except (OSError, ValueError) as exc:
+            print(_color(f"Cannot read receipt {p}: {exc}", _C.RED), file=sys.stderr)
+            sys.exit(1)
+        items = doc if isinstance(doc, list) else [doc]
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if isinstance(item.get("data"), dict):
+                item = item["data"]
+            if isinstance(item.get("audit_checkpoint"), dict):
+                item = item["audit_checkpoint"]
+            if "checkpoint_hash" in item:
+                receipts.append(item)
+    if paths and not receipts:
+        print(_color("No checkpoint receipt found in the given file(s)", _C.RED), file=sys.stderr)
+        sys.exit(1)
+    return receipts
+
+
+def _read_public_key_arg(args: argparse.Namespace) -> str | None:
+    from pathlib import Path
+
+    path = getattr(args, "public_key", None)
+    if not path:
+        return None
+    try:
+        return Path(path).expanduser().read_text()
+    except OSError as exc:
+        print(_color(f"Cannot read public key {path}: {exc}", _C.RED), file=sys.stderr)
+        sys.exit(1)
+
+
+def _audit_anchor_args(args: argparse.Namespace) -> tuple[list, list, list, list]:
+    """Anchor records from --anchor-file, or from the configured file sink."""
+    from sandcastle.engine import audit_anchor
+
+    explicit = getattr(args, "anchor_file", None)
+    path = explicit or audit_anchor.configured_anchor_file()
+    if not path:
+        return [], [], [], []
+    records, problems = audit_anchor.load_anchor_file(path)
+    notes: list[str] = []
+    if not explicit:
+        # A configured file that does not exist yet is not a mismatch.
+        notes = [p["detail"] for p in problems if p["kind"] == "anchor_missing"]
+        problems = [p for p in problems if p["kind"] != "anchor_missing"]
+    return records, [f"file:{path}"], problems, notes
+
+
+def _print_audit_report(report, as_json: bool) -> None:
+    """Print a design-049 audit report and exit: 0 anchored, 2 unanchored, 1 mismatch."""
+    import json as _json
+
+    from sandcastle.engine import audit_anchor
+
+    data = report.to_dict()
+    if as_json:
+        print(_json.dumps(data, indent=2, default=str))
+    else:
+        label = {
+            audit_anchor.STATUS_ANCHORED: _color("INTACT AND ANCHORED", _C.GREEN),
+            audit_anchor.STATUS_UNANCHORED: _color("INTACT BUT UNANCHORED", _C.YELLOW),
+            audit_anchor.STATUS_MISMATCH: _color("MISMATCH", _C.RED),
+        }.get(report.status, report.status)
+        print(f"Scope:        {data['scope']}")
+        if data["scope"] != "sequence":
+            print(f"Events:       {data['chain_length']} ({data['unsealed_events']} unsealed)")
+            print(f"Chain head:   {data['head_hash'] or '-'}")
+        else:
+            print(f"Last hash:    {data['head_hash'] or '-'}")
+        print(f"Checkpoints:  {data['checkpoints']}")
+        print(f"Signature:    {data['signature']}")
+        anchors = ", ".join(data["anchors_checked"]) or "none"
+        print(f"Anchors:      {anchors} ({data['anchored_checkpoints']} checkpoint(s) matched)")
+        print()
+        print(label)
+        for problem in data["problems"]:
+            where = ""
+            if problem.get("seq") is not None:
+                where += f" checkpoint seq {problem['seq']}"
+            if problem.get("event_index") is not None:
+                where += f" event index {problem['event_index']}"
+            source = f" [{problem['source']}]" if problem.get("source") else ""
+            print(f"  - {problem['kind']}{source}{where}: {problem.get('detail', '')}")
+        for note in data["notes"]:
+            print(f"  note: {note}")
+    if report.status == audit_anchor.STATUS_MISMATCH:
+        sys.exit(1)
+    if report.status == audit_anchor.STATUS_UNANCHORED:
+        sys.exit(2)
+
+
+def _add_audit_anchor_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--anchor-file",
+        dest="anchor_file",
+        default=None,
+        help="JSONL anchor file to check against (default: the configured file sink)",
+    )
+    parser.add_argument(
+        "--public-key",
+        dest="public_key",
+        default=None,
+        help="Ed25519 public key (PEM) to verify checkpoint signatures with",
+    )
+    parser.add_argument("--json", action="store_true", help="Output the report as JSON")
+
+
+def _cmd_audit_verify_db(args: argparse.Namespace) -> None:
+    """Verify a run's DB audit chain against checkpoints, anchors and receipts."""
+    import asyncio
+
+    from sandcastle.engine import audit_anchor
+
+    records, sources, problems, notes = _audit_anchor_args(args)
+    receipts = _load_receipts(getattr(args, "receipt", None))
+    public_key = _read_public_key_arg(args)
+    try:
+        report = asyncio.run(
+            audit_anchor.verify_run_audit(
+                args.target,
+                anchor_records=records,
+                receipts=receipts,
+                public_key=public_key,
+                anchor_sources=sources,
+            )
+        )
+    except Exception as exc:
+        print(_color(f"Cannot read the audit trail: {exc}", _C.RED), file=sys.stderr)
+        sys.exit(1)
+    audit_anchor.merge_anchor_findings(report, problems, notes)
+    _print_audit_report(report, getattr(args, "json", False))
+
+
+def _cmd_audit_checkpoints(args: argparse.Namespace) -> None:
+    """Verify the instance-level checkpoint sequence (deleted runs, T2)."""
+    import asyncio
+
+    from sandcastle.engine import audit_anchor
+
+    records, sources, problems, notes = _audit_anchor_args(args)
+    public_key = _read_public_key_arg(args)
+    try:
+        report = asyncio.run(
+            audit_anchor.verify_checkpoint_sequence(
+                anchor_records=records, public_key=public_key, anchor_sources=sources
+            )
+        )
+    except Exception as exc:
+        print(_color(f"Cannot read the checkpoints: {exc}", _C.RED), file=sys.stderr)
+        sys.exit(1)
+    audit_anchor.merge_anchor_findings(report, problems, notes)
+    _print_audit_report(report, getattr(args, "json", False))
+
+
+def _cmd_audit_pubkey(args: argparse.Namespace) -> None:
+    """Print the public half of the configured checkpoint signing key."""
+    from sandcastle.engine.signing import get_checkpoint_signer
+
+    signer, status = get_checkpoint_signer()
+    if signer is None:
+        print(_color(f"No checkpoint signing key: {status}", _C.RED), file=sys.stderr)
+        sys.exit(1)
+    print(signer.public_key_pem(), end="")
+    print(f"key id: {signer.key_id}", file=sys.stderr)
+
+
+def _cmd_audit_keygen(args: argparse.Namespace) -> None:
+    """Print a new Ed25519 private key (PEM) for SANDCASTLE_AUDIT_SIGNING_KEY."""
+    from sandcastle.engine.signing import SigningUnavailable, _load_cryptography_ed25519
+
+    try:
+        ed25519 = _load_cryptography_ed25519()
+    except SigningUnavailable as exc:
+        print(_color(str(exc), _C.RED), file=sys.stderr)
+        sys.exit(1)
+    from cryptography.hazmat.primitives import serialization
+
+    key = ed25519.Ed25519PrivateKey.generate()
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode()
+    print(pem, end="")
+    print(
+        "Store this in a secret manager or a file readable only by Sandcastle; "
+        "never in the database.",
+        file=sys.stderr,
+    )
+
+
+def _cmd_audit_seal(args: argparse.Namespace) -> None:
+    """Seal a run's chain (or the global chain) now, and wait for anchoring."""
+    import asyncio
+
+    from sandcastle.engine import audit_anchor
+
+    run_id = getattr(args, "run", None)
+    if run_id and not _is_uuid(run_id):
+        print(_color(f"Invalid run id: {run_id}", _C.RED), file=sys.stderr)
+        sys.exit(1)
+
+    async def _seal():
+        receipt = await audit_anchor.seal_audit_scope(run_id, "manual", anchor=False)
+        outcome = None
+        if receipt is not None and audit_anchor.configured_sinks():
+            outcome = await audit_anchor.anchor_checkpoint(receipt)
+        return receipt, outcome
+
+    receipt, outcome = asyncio.run(_seal())
+    if receipt is None:
+        print("Nothing to seal (no events, or audit_checkpoints_enabled is false).")
+        return
+    if outcome is not None:
+        receipt["anchor_status"] = outcome["anchor_status"]
+    import json as _json
+
+    print(_json.dumps(receipt, indent=2))
 
 
 def _cmd_audit_silent_success(args: argparse.Namespace) -> None:
@@ -6194,7 +6444,11 @@ def _build_parser() -> argparse.ArgumentParser:
     audit_sub = p_audit.add_subparsers(dest="audit_action")
 
     p_audit_verify = audit_sub.add_parser(
-        "verify", help="Verify a run's signed cassette: hash chain + signature"
+        "verify",
+        help=(
+            "Verify a run: its signed cassette, or (no cassette / --db) its database "
+            "audit chain against checkpoints and anchors"
+        ),
     )
     p_audit_verify.add_argument(
         "target", help="Run ID (resolved under the data dir) or path to a .cassette.json file"
@@ -6204,6 +6458,30 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Audit key to verify the signature with (default: AUDIT_KEY from env/.env)",
     )
+    p_audit_verify.add_argument(
+        "--db",
+        action="store_true",
+        help="Verify the database audit chain even if a cassette exists",
+    )
+    _add_audit_anchor_args(p_audit_verify)
+    p_audit_verify.add_argument(
+        "--receipt",
+        action="append",
+        default=None,
+        help="Checkpoint receipt JSON kept from a run response (repeatable)",
+    )
+
+    p_audit_cps = audit_sub.add_parser(
+        "checkpoints", help="Verify the instance-level audit checkpoint sequence"
+    )
+    _add_audit_anchor_args(p_audit_cps)
+
+    audit_sub.add_parser("pubkey", help="Print the checkpoint signing public key (PEM)")
+    audit_sub.add_parser("keygen", help="Print a new Ed25519 checkpoint signing key (PEM)")
+    p_audit_seal = audit_sub.add_parser(
+        "seal", help="Seal a run's audit chain (or the global chain) now and anchor it"
+    )
+    p_audit_seal.add_argument("--run", default=None, help="Run ID (default: the global chain)")
 
     p_audit_silent = audit_sub.add_parser(
         "silent-success",
@@ -6644,9 +6922,21 @@ def main() -> None:
             _cmd_audit_verify(args)
         elif audit_action == "silent-success":
             _cmd_audit_silent_success(args)
+        elif audit_action == "checkpoints":
+            _cmd_audit_checkpoints(args)
+        elif audit_action == "pubkey":
+            _cmd_audit_pubkey(args)
+        elif audit_action == "keygen":
+            _cmd_audit_keygen(args)
+        elif audit_action == "seal":
+            _cmd_audit_seal(args)
         else:
             print(
-                "Usage: sandcastle audit verify <run-id-or-cassette-path>\n"
+                "Usage: sandcastle audit verify <run-id-or-cassette-path> "
+                "[--db] [--anchor-file F] [--receipt R] [--public-key K]\n"
+                "       sandcastle audit checkpoints [--anchor-file F] [--public-key K]\n"
+                "       sandcastle audit seal [--run <id>]\n"
+                "       sandcastle audit pubkey | keygen\n"
                 "       sandcastle audit silent-success [--since 48h] [--run <id>]",
                 file=sys.stderr,
             )
