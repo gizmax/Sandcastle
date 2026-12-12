@@ -406,6 +406,36 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("SANDCASTLE_AUDIT_KEY", "AUDIT_KEY", "audit_key"),
     )
 
+    # Audit checkpoints and anchoring (design 049). The audit hash chain lives in
+    # the database it protects, so on its own it only detects changes by parties
+    # WITHOUT database write access. Checkpoints seal a run's chain when the run
+    # ends and link every checkpoint into one instance-level sequence; anchors put
+    # a copy outside the database. Sealing is on by default (it is a DB write plus
+    # a hash, and the run response then carries the receipt a client can keep);
+    # every anchor sink is off by default.
+    audit_checkpoints_enabled: bool = True
+    # Ed25519 private key for signing checkpoints: PEM (PKCS#8), or the 32-byte
+    # raw seed as hex/base64. Read from the environment or a file, never from the
+    # database. Needs the optional `security` extra (cryptography). Without a key,
+    # checkpoints are produced unsigned and every status report says so.
+    audit_signing_key: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "SANDCASTLE_AUDIT_SIGNING_KEY", "AUDIT_SIGNING_KEY", "audit_signing_key"
+        ),
+    )
+    audit_signing_key_file: str = ""  # Path to the same key material (PEM or seed)
+    # Comma-separated anchor sinks: "file", "webhook". ("rfc3161" is reserved and
+    # not implemented - configuring it is reported as a failed anchor.)
+    audit_anchor_sinks: str = ""
+    audit_anchor_file_path: str = ""  # Append-only JSONL; put it on another volume
+    audit_anchor_webhook_url: str = ""  # SIEM endpoint; SSRF-pinned like webhooks
+    # What a failed anchor does: "mark" (default) records the run's audit status as
+    # unanchored and surfaces it in run responses and verify output; "log" only
+    # logs it. Fail-closed default: a silently missing anchor reads as protection
+    # that is not there. Anchoring never blocks or fails the run either way.
+    audit_anchor_failure_policy: str = "mark"
+
     # Data residency: "" = no restriction, "eu" = EU only, "local" = local/on-prem only
     data_residency: str = ""  # "", "eu", "local"
 
@@ -855,6 +885,7 @@ class Settings(BaseSettings):
         "anthropic_api_key", "e2b_api_key", "openai_api_key",
         "openrouter_api_key", "minimax_api_key", "mistral_api_key", "sentry_dsn",
         "admin_api_key", "webhook_secret", "credential_encryption_key", "audit_key",
+        "audit_signing_key",
         "aws_access_key_id", "aws_secret_access_key",
         "database_url", "redis_url", "license_key",
         "tool_slack_bot_token", "tool_jira_api_token",

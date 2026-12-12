@@ -771,6 +771,11 @@ async def _emit_audit_event(
             await session.commit()
     except Exception as exc:
         logger.warning("Audit event '%s' could not be persisted: %s", event_type, exc)
+        return
+    # Terminal run events and accept evidence seal the run's chain (design 049).
+    from sandcastle.engine.audit_anchor import seal_after_event
+
+    await seal_after_event(event_type, run_id)
 
 
 async def _save_run_step(

@@ -45,6 +45,7 @@ from sandcastle.api.schemas import (
     ApprovalResponse,
     ArchitectRequest,
     AuditEventResponse,
+    AuditReceiptVerifyRequest,
     AuditVerifyResponse,
     AutoPilotStatsResponse,
     BatchRunRequest,
@@ -5662,6 +5663,7 @@ async def run_workflow_sync(request: WorkflowRunRequest, req: Request) -> ApiRes
             started_at=result.started_at,
             completed_at=result.completed_at,
             error=result.error,
+            audit_checkpoint=await _audit_receipt_for(result.run_id),
         )
     )
 
@@ -6097,6 +6099,8 @@ async def get_run(run_id: str, req: Request) -> ApiResponse:
     except Exception:  # pragma: no cover - attestation must never break get_run
         logger.warning("Failed to read cassette attestation for run %s", run.id, exc_info=True)
 
+    audit_checkpoint = await _audit_receipt_for(str(run.id))
+
     return ApiResponse(
         data=RunStatusResponse(
             run_id=str(run.id),
@@ -6130,8 +6134,22 @@ async def get_run(run_id: str, req: Request) -> ApiResponse:
             token_report=token_report,
             signed=signed,
             audit_chain_head=audit_chain_head,
+            audit_checkpoint=audit_checkpoint,
         )
     )
+
+
+async def _audit_receipt_for(run_id: str) -> dict | None:
+    """The run's latest audit checkpoint receipt; never breaks the response."""
+    if not settings.audit_checkpoints_enabled:
+        return None
+    try:
+        from sandcastle.engine.audit_anchor import get_run_receipt
+
+        return await get_run_receipt(run_id)
+    except Exception:
+        logger.warning("Failed to read audit checkpoint for run %s", run_id, exc_info=True)
+        return None
 
 
 @router.get("/runs/{run_id}/output.pdf")
@@ -6933,6 +6951,9 @@ async def cancel_run(run_id: str, req: Request) -> ApiResponse:
         async with async_session() as _as:
             await append_audit_event(session=_as, event_type="run.cancelled", run_id=run_id, actor_id=get_tenant_id(req) or "system", payload={"run_id": run_id}, actor_key_prefix=req.headers.get("X-Api-Key", "")[:8] or None, source_ip=req.client.host if req.client else None)
             await _as.commit()
+        from sandcastle.engine.audit_anchor import seal_after_event
+
+        await seal_after_event("run.cancelled", run_id)
     except Exception as _ae:
         logger.warning("Audit run.cancelled failed: %s", _ae)
     return ApiResponse(
@@ -13020,8 +13041,44 @@ async def verify_run_audit(run_id: str, req: Request) -> ApiResponse:
             ).model_dump(),
         )
 
+    return await _verify_run_audit_response(run_id)
+
+
+@router.post("/audit/verify/{run_id}")
+async def verify_run_audit_with_receipts(
+    run_id: str, body: AuditReceiptVerifyRequest, req: Request
+) -> ApiResponse:
+    """Verify a run against checkpoint receipts the caller kept (design 049)."""
+    _require_admin(req)
+    try:
+        uuid.UUID(run_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail=ApiResponse(
+                error=ErrorResponse(code="INVALID_ID", message="Invalid run ID format")
+            ).model_dump(),
+        )
+    return await _verify_run_audit_response(run_id, receipts=body.receipts)
+
+
+async def _verify_run_audit_response(run_id: str, receipts: list | None = None) -> ApiResponse:
     async with async_session() as session:
         valid, chain_length, broken_at = await verify_audit_chain(session, run_id)
+
+    status = None
+    report = None
+    if settings.audit_checkpoints_enabled:
+        from sandcastle.engine import audit_anchor
+
+        records, sources, problems, notes = await audit_anchor.load_configured_anchor()
+        result = await audit_anchor.verify_run_audit(
+            run_id, anchor_records=records, receipts=receipts, anchor_sources=sources
+        )
+        audit_anchor.merge_anchor_findings(result, problems, notes)
+        status = result.status
+        report = result.to_dict()
+        valid = valid and status != audit_anchor.STATUS_MISMATCH
 
     return ApiResponse(
         data=AuditVerifyResponse(
@@ -13029,8 +13086,24 @@ async def verify_run_audit(run_id: str, req: Request) -> ApiResponse:
             valid=valid,
             chain_length=chain_length,
             broken_at=broken_at,
+            status=status,
+            report=report,
         )
     )
+
+
+@router.get("/audit/checkpoints/verify")
+async def verify_audit_checkpoint_sequence(req: Request) -> ApiResponse:
+    """Verify the instance-level audit checkpoint sequence (deleted runs, T2)."""
+    _require_admin(req)
+    from sandcastle.engine import audit_anchor
+
+    records, sources, problems, notes = await audit_anchor.load_configured_anchor()
+    result = await audit_anchor.verify_checkpoint_sequence(
+        anchor_records=records, anchor_sources=sources
+    )
+    audit_anchor.merge_anchor_findings(result, problems, notes)
+    return ApiResponse(data=result.to_dict())
 
 
 @router.get("/audit/silent-success")

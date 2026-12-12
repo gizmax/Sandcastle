@@ -53,12 +53,16 @@ async def rewrite_and_rechain(factory, run_id: str, index: int, new_payload: dic
     """
     async with factory() as session:
         rows = (
-            await session.execute(
-                select(AuditEvent)
-                .where(AuditEvent.run_id == uuid.UUID(run_id))
-                .order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc())
+            (
+                await session.execute(
+                    select(AuditEvent)
+                    .where(AuditEvent.run_id == uuid.UUID(run_id))
+                    .order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc())
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         rows[index].payload = new_payload
         prev = "genesis"
         for row in rows:
@@ -69,8 +73,12 @@ async def rewrite_and_rechain(factory, run_id: str, index: int, new_payload: dic
                 ts = ts.replace(tzinfo=timezone.utc)
             row.prev_hash = prev
             row.entry_hash = compute_audit_hash(
-                row.event_type, str(row.run_id), row.actor_id, ts.isoformat(),
-                row.payload or {}, prev,
+                row.event_type,
+                str(row.run_id),
+                row.actor_id,
+                ts.isoformat(),
+                row.payload or {},
+                prev,
             )
             prev = row.entry_hash
         await session.commit()
@@ -88,12 +96,16 @@ async def test_t1_rewrite_with_recomputed_chain_is_not_detected_by_the_chain(ses
     async with session_factory() as session:
         valid, length, broken = await verify_audit_chain(session, run_id)
         stored = (
-            await session.execute(
-                select(AuditEvent.payload)
-                .where(AuditEvent.run_id == uuid.UUID(run_id))
-                .order_by(AuditEvent.created_at.asc())
+            (
+                await session.execute(
+                    select(AuditEvent.payload)
+                    .where(AuditEvent.run_id == uuid.UUID(run_id))
+                    .order_by(AuditEvent.created_at.asc())
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
     assert stored[1]["decision"] == "accepted"  # the forgery is in place
     assert (valid, length, broken) == (True, 3, None)  # ...and the chain says intact
