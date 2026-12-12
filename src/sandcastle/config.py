@@ -294,7 +294,9 @@ class Settings(BaseSettings):
     # Crash-resume (queue/worker.py: _recover_stuck_runs). A run stranded in
     # RUNNING by a dead worker is requeued in its own effect scope and
     # re-executes from the top; the ledger memoizes the prefix that already
-    # landed, so nothing sends twice and the prefix costs $0. Turning this off
+    # landed and the resume journal replays the live steps that completed, so
+    # nothing that committed sends twice and the prefix costs $0 (limits:
+    # docs/design/049-resume-determinism.md). Turning this off
     # restores the pre-0.46 behaviour: a crashed run goes straight to FAILED.
     # Resume is *refused* - and the run failed as before - whenever the ledger
     # is off or unreachable, because a replay without it would re-fire every
@@ -305,6 +307,24 @@ class Settings(BaseSettings):
     # every time (OOM, a segfaulting sandbox) is a poison run, and this cap is
     # the only thing standing between it and an infinite requeue loop.
     max_recovery_attempts: int = 2
+    # Resume journal (engine/resume_journal.py, 0.49): record what each live
+    # leaf step returned so a crash-resumed run replays it instead of asking
+    # the world again - otherwise a GET answering differently changes the body
+    # of the POST after it and the ledger sees a new effect. Also off whenever
+    # the ledger or crash_resume_enabled is off.
+    resume_journal_enabled: bool = True
+    # How often each worker sweeps for runs stranded in RUNNING by a dead
+    # worker (an arq cron job), on top of the sweep at startup. Whole seconds;
+    # values under 60 should divide 60, values over 60 are rounded to minutes.
+    # 0 disables the periodic sweep (startup-only, the pre-0.49 behaviour).
+    stuck_run_sweep_seconds: int = 60
+    # Worker heartbeat on the run row. A RUNNING run whose heartbeat is older
+    # than run_heartbeat_stale_seconds is treated as orphaned without waiting
+    # 2 x the job timeout. The stale window is deliberately many beats long: a
+    # live worker whose event loop is blocked cannot beat either, and a false
+    # "dead" verdict means a second worker replays a run that is still going.
+    run_heartbeat_seconds: float = 30.0
+    run_heartbeat_stale_seconds: int = 300
 
     # Hierarchical workflows
     max_workflow_depth: int = 5

@@ -133,6 +133,13 @@ class Run(Base):
     recovery_attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    # Stamped every settings.run_heartbeat_seconds by the worker executing the
+    # run. A RUNNING run whose heartbeat went stale has no live worker, which
+    # _recover_stuck_runs can act on long before 2 x the job timeout. NULL for
+    # runs started by a pre-0.49 worker: those fall back to started_at.
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     sub_workflow_of_step: Mapped[str | None] = mapped_column(String(255), nullable=True)
     workflow_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     depth: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -602,6 +609,52 @@ class StepEffect(Base):
     )
     committed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class StepJournal(Base):
+    """The recorded result of one completed step, for deterministic crash-resume.
+
+    The effect ledger memoizes steps that spend or write; it deliberately
+    leaves *live* steps (an http GET, ``code``, ``classify``...) to re-execute.
+    After a crash that re-execution can answer differently, which changes the
+    fingerprint of every effect downstream and lets the ledger mistake a
+    committed POST for a new one. This table records what each live leaf step
+    returned, keyed by the run's *resume lineage* (the run id, not the effect
+    scope - so user replay and fork, which mint a new run id, never read it),
+    and the resumed execution returns the recorded result instead. See
+    engine/resume_journal.py and docs/design/049-resume-determinism.md.
+
+    Plain-string ids and a TTL for the same reasons as ``run_step_effects``.
+    """
+
+    __tablename__ = "run_step_journal"
+    __table_args__ = (
+        UniqueConstraint("journal_key", name="uq_run_step_journal_key"),
+        Index("ix_run_step_journal_run_id", "run_id"),
+        Index("ix_run_step_journal_expires_at", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # sha256 over (journal id, tenant, step id, parallel/iteration index,
+    # fingerprint, occurrence). First writer wins on the unique constraint.
+    journal_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    journal_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    tenant_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    step_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    step_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    parallel_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    iteration_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    occurrence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # {"output", "policy_outputs", "cost_usd", "model"} - output is PII-scrubbed
+    # exactly as the run_steps row is when a privacy router applies to outputs.
+    result_data: Mapped[dict | None] = mapped_column(JSONB_PG, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
     )
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

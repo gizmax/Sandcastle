@@ -158,6 +158,10 @@ class RunContext:
         default_factory=dict,
         repr=False,
     )
+    # Resume journal state for this execution (engine/resume_journal.py).
+    # Shared by reference with fan-out/loop/race child contexts. None = the
+    # context was built outside execute_workflow and journals nothing.
+    _resume_journal: Any = field(default=None, repr=False)
 
     def with_item(self, item: Any, index: int) -> RunContext:
         """Create a child context for a parallel_over item.
@@ -195,6 +199,7 @@ class RunContext:
             cassette_mode=self.cassette_mode,
             effect_scope_id=self.effect_scope_id,
             policy_target_outputs=copy.deepcopy(self.policy_target_outputs),
+            _resume_journal=self._resume_journal,
         )
 
     @property
@@ -1813,6 +1818,155 @@ async def _finish_effect_guard(
         )
 
 
+@dataclass
+class _JournalEntry:
+    """Carries a resume-journal key from the lookup to the record."""
+
+    key: str
+    occurrence: int
+    iteration_index: int | None
+
+
+async def _begin_resume_journal(
+    step: StepDefinition,
+    context: RunContext,
+    parallel_index: int | None,
+) -> tuple[_JournalEntry | None, StepResult | None]:
+    """Replay a live step's recorded result on crash-resume, or arm the record.
+
+    Returns ``(entry, replayed_result)``. A non-None result means the step must
+    not run: it completed before the crash and this is what it returned (or the
+    journal is unreadable where the ledger is required, a failed result). A
+    non-None entry means the result is to be recorded once the step completes.
+    See engine/resume_journal.py for the keying and docs/design/049.
+    """
+    session = getattr(context, "_resume_journal", None)
+    if session is None:
+        return None, None
+    from sandcastle.config import settings
+    from sandcastle.engine import resume_journal as rj
+
+    if not rj.journal_enabled(settings) or not rj.journaled_step(
+        step, is_hybrid=step.type in _HYBRID_STEP_TYPES
+    ):
+        return None, None
+    try:
+        fingerprint = rj.journal_fingerprint(step, context)
+    except Exception as exc:  # pragma: no cover - fingerprinting is pure
+        logger.warning("Resume journal fingerprint failed for step '%s': %s", step.id, exc)
+        return None, None
+    # Same rule as _begin_effect_guard: with_item writes the iteration as int.
+    raw_index = context.input.get("_index")
+    iteration_index = raw_index if isinstance(raw_index, int) else None
+    occurrence = session.next_occurrence(
+        f"{step.id}|{parallel_index}|{iteration_index}|{fingerprint}"
+    )
+    entry = _JournalEntry(
+        key=rj.journal_key(
+            journal_id=session.journal_id,
+            tenant_id=context.tenant_id,
+            step_id=step.id,
+            fingerprint=fingerprint,
+            parallel_index=parallel_index,
+            iteration_index=iteration_index,
+            occurrence=occurrence,
+        ),
+        occurrence=occurrence,
+        iteration_index=iteration_index,
+    )
+    if not session.reads:
+        return entry, None
+    try:
+        recorded = await rj.ResumeJournal().lookup(entry.key)
+    except rj.JournalUnavailable as exc:
+        from sandcastle.engine.effects import _ledger_is_required
+
+        if _ledger_is_required(settings):
+            return None, StepResult(
+                step_id=step.id,
+                parallel_index=parallel_index,
+                status="failed",
+                error=(
+                    "resume journal is unreachable and the ledger is required in "
+                    f"this deployment, so the step is not re-executed blind: {exc}"
+                ),
+                retryable=False,
+            )
+        logger.warning(
+            "Resume journal unavailable (%s) - step '%s' re-executes live. Set "
+            "EFFECT_LEDGER_REQUIRED=1 to fail instead.",
+            exc,
+            step.id,
+        )
+        return entry, None
+    if recorded is None:
+        return entry, None
+
+    logger.info(
+        "Step '%s' REPLAYED from the resume journal (occurrence %d)", step.id, occurrence
+    )
+    output = recorded.get("output")
+    if step.type == "classify" and step.classify_config and isinstance(output, dict):
+        if output.get("category"):
+            await _apply_classify_branches(step.classify_config, output["category"], context)
+    return None, StepResult(
+        step_id=step.id,
+        parallel_index=parallel_index,
+        output=output,
+        cost_usd=0.0,
+        status="completed",
+        model=recorded.get("model"),
+        policy_outputs=dict(recorded.get("policy_outputs") or {}),
+        policies_applied=True,
+        replayed=True,
+        original_cost_usd=float(recorded.get("cost_usd") or 0.0),
+    )
+
+
+async def _finish_resume_journal(
+    entry: _JournalEntry | None,
+    step: StepDefinition,
+    context: RunContext,
+    parallel_index: int | None,
+    result: StepResult,
+) -> None:
+    """Record a completed live step so a crash-resume can replay it."""
+    if entry is None or result.status != "completed":
+        return
+    from sandcastle.engine import resume_journal as rj
+
+    output = result.output
+    # Stored no less safely than the run_steps row: scrubbed by the same
+    # privacy router when it applies to outputs, never stored if that fails.
+    router = getattr(context, "_privacy_router", None)
+    if router is not None and "outputs" in getattr(router.config, "apply_to", ()):
+        try:
+            output, _matches = router.scrub_dict(output)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Resume journal: PII scrub failed for step '%s', not recording: %s",
+                step.id,
+                exc,
+            )
+            return
+    await rj.ResumeJournal().record(
+        key=entry.key,
+        session=context._resume_journal,
+        tenant_id=context.tenant_id,
+        step_id=step.id,
+        step_type=step.type,
+        parallel_index=parallel_index,
+        iteration_index=entry.iteration_index,
+        occurrence=entry.occurrence,
+        result_data={
+            "output": output,
+            "policy_outputs": result.policy_outputs or {},
+            "cost_usd": result.cost_usd,
+            "model": result.model,
+        },
+    )
+
+
 def _child_effect_scope(
     context: RunContext,
     step_id: str,
@@ -1864,6 +2018,11 @@ def _child_effect_scope(
         iteration_index,
         child_index,
     )
+    # The child gets a fresh run id per launch, so its resume journal lineage
+    # is handed over through the scope (engine/resume_journal.py).
+    from sandcastle.engine.resume_journal import register_child
+
+    register_child(getattr(context, "_resume_journal", None), scope)
     return scope
 
 
@@ -1886,6 +2045,12 @@ async def execute_step_with_retry(
     ``_execute_step_once``; see _begin_effect_guard for why.)
     """
     step = _apply_step_overrides(step, step_overrides)
+    # Crash-resume determinism (0.49): a live leaf step that completed before
+    # the crash returns its recorded result, so downstream fingerprints - and
+    # with them the ledger's memo of committed effects - come out identical.
+    journal, replayed = await _begin_resume_journal(step, context, parallel_index)
+    if replayed is not None:
+        return replayed
     guard, memoized = await _begin_effect_guard(step, context, parallel_index)
     if memoized is not None:
         return memoized
@@ -1910,6 +2075,7 @@ async def execute_step_with_retry(
             await guard.ledger.mark_failed(guard.effect_key, type(exc).__name__)
         raise
     await _finish_effect_guard(guard, step, context, result)
+    await _finish_resume_journal(journal, step, context, parallel_index, result)
     return result
 
 
@@ -7074,6 +7240,22 @@ async def _execute_condition_step(
         )
 
 
+async def _apply_classify_branches(cfg: Any, matched: str, context: RunContext) -> None:
+    """Mark the matched branch's steps as run and skip the other branches.
+
+    Shared by a live classification and a crash-resume that replays a recorded
+    one (see _begin_resume_journal), so both select the branch identically.
+    """
+    matched_steps = set(cfg.branches.get(matched, []))
+    async with context._lock:
+        context.branch_run_steps.update(matched_steps)
+        context.branch_skip_steps -= matched_steps
+        for cat, branch_steps in cfg.branches.items():
+            if cat != matched:
+                skip_candidates = set(branch_steps) - context.branch_run_steps
+                context.branch_skip_steps.update(skip_candidates)
+
+
 async def _execute_classify_step(
     step: StepDefinition,
     context: RunContext,
@@ -7186,15 +7368,7 @@ async def _execute_classify_step(
             )
             matched = cfg.categories[0]
 
-        # Mark matched branch steps as run, skip non-matching branches
-        matched_steps = set(cfg.branches.get(matched, []))
-        async with context._lock:
-            context.branch_run_steps.update(matched_steps)
-            context.branch_skip_steps -= matched_steps
-            for cat, branch_steps in cfg.branches.items():
-                if cat != matched:
-                    skip_candidates = set(branch_steps) - context.branch_run_steps
-                    context.branch_skip_steps.update(skip_candidates)
+        await _apply_classify_branches(cfg, matched, context)
 
         duration = time.monotonic() - started_at
         return StepResult(
@@ -7417,6 +7591,7 @@ async def _execute_race_step(
                 policy_target_outputs=copy.deepcopy(
                     context.policy_target_outputs
                 ),
+                _resume_journal=context._resume_journal,
             )
             branch_cost = 0.0
             last_output = None
@@ -10983,6 +11158,7 @@ async def execute_workflow(
     cassette: Any = None,
     cassette_mode: str | None = None,
     effect_scope_id: str | None = None,
+    resume_journal_reads: bool | None = None,
 ) -> WorkflowResult:
     """Execute a full workflow with parallel stages and retry logic.
 
@@ -11001,6 +11177,11 @@ async def execute_workflow(
             claimed once per scope, so a replay passes its parent's scope to
             memoize effects the parent already committed. Defaults to run_id,
             i.e. a fresh run is its own scope.
+        resume_journal_reads: The worker passes True when this execution is a
+            crash-resume of the run (``recovery_attempts > 0``): completed live
+            steps then replay their recorded results. False for any other
+            top-level execution. None (child workflows, direct callers) inherits
+            the launching parent's setting - see engine/resume_journal.py.
     """
     from sandcastle.config import settings
     from sandcastle.engine.storage import create_storage
@@ -11146,6 +11327,9 @@ async def execute_workflow(
         cassette_mode=cassette_mode,
         effect_scope_id=effect_scope_id or run_id,
     )
+    from sandcastle.engine.resume_journal import open_session
+
+    context._resume_journal = open_session(run_id, effect_scope_id, resume_journal_reads)
 
     # Set telemetry context for this workflow run
     from sandcastle.engine.telemetry import set_workflow_context
