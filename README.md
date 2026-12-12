@@ -1918,16 +1918,27 @@ Reports persist as JSON artifacts under `{data_dir}/timemachine/`.
 
 ## Budget Guardrails
 
-Set a spending limit per run, per tenant, or as a global default. Sandcastle checks the budget after every step:
+Set a spending limit per run, per tenant, or as a global default, and optionally a cap per step:
 
-- **80%** - Warning logged, execution continues
-- **100%** - Hard stop, status = `budget_exceeded`
+- **Run budget** - checked before every step launch, before every paid call, and passed to running agents. At 80% a warning is logged; at 100% no further paid call starts and the run ends with status `budget_exceeded`.
+- **Step cap** - `max_cost_usd: 0.50` on any step that spends money (standard, llm, classify, browser, agent, acp, ...). It counts the sum over the step's retries. A step that reaches it fails, is not retried and gets no fallback.
+- **While an agent runs** - a `standard` (agent) step hands its runner the smaller of its step cap and what is left of the run budget (a fan-out child, loop iteration or race branch gets its share of what is left). The Claude Agent SDK and the OpenAI-compatible runner both stop between turns once the cap is reached.
+
+The caps are not hard to the cent. An agent can overshoot by the cost of one turn, an `llm` step by the cost of one call, and steps running at the same time each see the same remaining budget. `docs/design/049-budget-enforcement.md` lists the worst case for every path.
 
 Budget resolution order: request `max_cost_usd` > tenant API key limit > `DEFAULT_MAX_COST_USD` env var.
 
 ```bash
 curl -X POST http://localhost:8080/api/workflows/run \
   -d '{ "workflow": "enrichment", "input": {...}, "max_cost_usd": 0.50 }'
+```
+
+```yaml
+steps:
+  - id: research
+    prompt: "Research {input.company}"
+    max_cost_usd: 0.25      # this step, all retries together
+    retry: { max_attempts: 3 }
 ```
 
 ---

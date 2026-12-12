@@ -46,7 +46,9 @@ GENESIS = "genesis"
 # Audit events after which the event's run chain is sealed. Terminal run
 # states, plus the accept step: its evidence pack is the record most worth
 # proving, and a run can wait a long time for approval after writing it.
-SEAL_EVENTS = frozenset({"run.completed", "run.failed", "run.cancelled", "step.accept"})
+SEAL_EVENTS = frozenset(
+    {"run.completed", "run.failed", "run.cancelled", "run.budget_exceeded", "step.accept"}
+)
 
 # Lock scope serialising the instance-level checkpoint sequence.
 _SEQUENCE_LOCK_SCOPE = "audit-checkpoints"

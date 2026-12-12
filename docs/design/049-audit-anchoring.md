@@ -53,15 +53,16 @@ with its checkpoint, leaves a gap or a broken link. `run_id` is a plain string
 without a foreign key, so deleting a run does not cascade into its evidence.
 
 **When a chain is sealed.** After the audit events `run.completed`,
-`run.failed`, `run.cancelled` and `step.accept` (`SEAL_EVENTS` in
+`run.failed`, `run.cancelled`, `run.budget_exceeded` and `step.accept` (`SEAL_EVENTS` in
 `engine/audit_anchor.py`, hooked in `executor._emit_audit_event` and the cancel
 route). `step.accept` is included because its evidence pack is the record most
 worth proving, and a run can wait a long time for approval after writing it.
 Sealing again with no new events is a no-op. `sandcastle audit seal [--run ID]`
 seals on demand, including the global chain, which is never sealed
-automatically. Runs that end as `budget_exceeded`, or are cancelled inside the
-executor without a `run.cancelled` event, are not sealed automatically. That
-path belongs to the budget workstream's files and was left alone.
+automatically. A run stopped by its budget writes `run.budget_exceeded` and is
+sealed like any other terminal state; a cancelled run is sealed by the cancel
+route and again when the executor observes the cancel, so events written in
+between are covered.
 
 Sealing is one DB transaction (read the chain's hashes, write one row) under a
 lock on the sequence: a PostgreSQL advisory lock, or an in-process lock on

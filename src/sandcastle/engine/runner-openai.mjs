@@ -62,6 +62,16 @@ const timeoutSec = (Number.isFinite(rawTimeout) && rawTimeout > 0)
   : 300;
 const timeoutMs = timeoutSec * 1000;
 
+// Cost cap in USD, set by the executor to the step's effective cap (the
+// smaller of the step's max_cost_usd and what remains of the run budget).
+// Anything that is not a finite positive number means "no cap", never zero.
+const rawBudget = Number(request.max_budget_usd);
+const maxBudgetUsd = (request.max_budget_usd !== null
+  && request.max_budget_usd !== undefined
+  && Number.isFinite(rawBudget) && rawBudget > 0)
+  ? rawBudget
+  : null;
+
 const client = new OpenAI({ apiKey, baseURL });
 
 // --- API selection ---
@@ -262,6 +272,29 @@ function totalCost() {
   return totalInputTokens * inputPrice + totalOutputTokens * outputPrice;
 }
 
+// The cap is checked before each model call: once the spend has reached it,
+// no further call starts. A cap therefore holds to within the cost of the one
+// call that crossed it. The stop is a result (with the cost actually spent),
+// not an error, so the executor can record the spend and show the arithmetic.
+function budgetReached() {
+  return maxBudgetUsd !== null && totalCost() >= maxBudgetUsd;
+}
+
+function emitBudgetStop(result, turn) {
+  emit({
+    type: "result",
+    subtype: "error_max_budget_usd",
+    is_error: true,
+    budget_exceeded: true,
+    budget_cap_usd: maxBudgetUsd,
+    result,
+    total_cost_usd: totalCost(),
+    input_tokens: totalInputTokens,
+    output_tokens: totalOutputTokens,
+    num_turns: turn,
+  });
+}
+
 // --- Conversation history management ---
 
 const MAX_HISTORY_MESSAGES = 80;
@@ -424,6 +457,10 @@ async function runResponses() {
       emit({ type: "error", error: "Timeout exceeded" });
       break;
     }
+    if (budgetReached()) {
+      emitBudgetStop(finalText(""), turn);
+      return;
+    }
 
     turn++;
     trimResponsesHistory(items, turnStarts);
@@ -531,6 +568,11 @@ async function run() {
     if (Date.now() > deadline) {
       emit({ type: "error", error: "Timeout exceeded" });
       break;
+    }
+    if (budgetReached()) {
+      const lastAssistant = messages.filter((m) => m.role === "assistant").pop();
+      emitBudgetStop(finalResult(messages, lastAssistant?.content), turn);
+      return;
     }
 
     turn++;

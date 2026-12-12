@@ -93,6 +93,9 @@ _PAYLOAD_SCALAR_FIELDS = (
     "parallel_over", "output_schema", "type", "tools",
     "context_query", "context_source", "context_max_tokens",
     "output_max_tokens",
+    # The step's own cost cap travels with it; the run budget does not (the
+    # remote node runs the step outside this run's context).
+    "max_cost_usd",
 )
 
 
