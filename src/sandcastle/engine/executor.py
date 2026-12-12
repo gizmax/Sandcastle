@@ -1246,7 +1246,11 @@ def _remaining_run_budget(
 
 def _step_cost_cap(step: StepDefinition) -> float | None:
     cap = getattr(step, "max_cost_usd", None)
-    return cap if cap is not None and cap > 0 else None
+    # Only a real number is a cap (dag.validate guarantees it for parsed
+    # workflows; stand-in step objects may carry anything else).
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)):
+        return None
+    return cap if cap > 0 else None
 
 
 def _call_cap(
