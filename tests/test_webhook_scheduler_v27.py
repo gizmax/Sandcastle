@@ -498,7 +498,11 @@ class TestDispatchWebhookBehavior:
         sleep_delays = []
         original_sleep = asyncio.sleep
 
+        _own_task = asyncio.current_task()
+
         async def capture_sleep(delay):
+            if asyncio.current_task() is not _own_task:
+                return  # a task leaked by another test
             sleep_delays.append(delay)
 
         p1, p2 = _make_dispatch_patches()

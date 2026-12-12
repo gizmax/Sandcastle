@@ -1332,7 +1332,11 @@ class TestNoSleepAfterLastAttempt:
         )
         sleep_calls = []
 
+        _own_task = asyncio.current_task()
+
         async def track_sleep(delay):
+            if asyncio.current_task() is not _own_task:
+                return  # a task leaked by another test
             sleep_calls.append(delay)
 
         p1, p2 = _dispatch_patches()

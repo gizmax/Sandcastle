@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -570,7 +571,11 @@ class TestPollUntilDoneOrdering:
         )
         call_order: list[str] = []
 
+        _own_task = asyncio.current_task()
+
         async def tracked_sleep(t: float) -> None:
+            if asyncio.current_task() is not _own_task:
+                return  # a task leaked by another test
             call_order.append("sleep")
 
         async def tracked_get(*args, **kwargs):
