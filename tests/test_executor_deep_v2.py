@@ -1198,7 +1198,9 @@ class TestTiming:
 
     @pytest.mark.asyncio
     async def test_parallel_steps_faster_than_sequential(self):
-        DELAY = 0.05
+        # Long enough that the fixed per-run overhead (ledger, journal, audit
+        # seal) cannot be mistaken for sequential execution on a loaded machine.
+        DELAY = 0.25
         async def slow(req):
             await asyncio.sleep(DELAY)
             return SandshoreResult(

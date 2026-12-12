@@ -133,6 +133,13 @@ class Run(Base):
     recovery_attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    # Stamped every settings.run_heartbeat_seconds by the worker executing the
+    # run. A RUNNING run whose heartbeat went stale has no live worker, which
+    # _recover_stuck_runs can act on long before 2 x the job timeout. NULL for
+    # runs started by a pre-0.49 worker: those fall back to started_at.
+    heartbeat_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     sub_workflow_of_step: Mapped[str | None] = mapped_column(String(255), nullable=True)
     workflow_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     depth: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -608,6 +615,54 @@ class StepEffect(Base):
     )
 
 
+class StepJournal(Base):
+    """The recorded result of one completed step, for deterministic crash-resume.
+
+    The effect ledger memoizes steps that spend or write; it deliberately
+    leaves *live* steps (an http GET, ``code``, ``classify``...) to re-execute.
+    After a crash that re-execution can answer differently, which changes the
+    fingerprint of every effect downstream and lets the ledger mistake a
+    committed POST for a new one. This table records what each live leaf step
+    returned, keyed by the run's *resume lineage* (the run id, not the effect
+    scope - so user replay and fork, which mint a new run id, never read it),
+    and the resumed execution returns the recorded result instead. See
+    engine/resume_journal.py and docs/design/049-resume-determinism.md.
+
+    Plain-string ids and a TTL for the same reasons as ``run_step_effects``.
+    """
+
+    __tablename__ = "run_step_journal"
+    __table_args__ = (
+        UniqueConstraint("journal_key", name="uq_run_step_journal_key"),
+        Index("ix_run_step_journal_run_id", "run_id"),
+        Index("ix_run_step_journal_expires_at", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # sha256 over (journal id, tenant, step id, parallel/iteration index,
+    # fingerprint, occurrence). First writer wins on the unique constraint.
+    journal_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    journal_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    tenant_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    step_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    step_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    parallel_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    iteration_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    occurrence: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # {"output", "policy_outputs", "cost_usd", "model"} - output is PII-scrubbed
+    # exactly as the run_steps row is when a privacy router applies to outputs.
+    result_data: Mapped[dict | None] = mapped_column(JSONB_PG, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now()
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class StepCache(Base):
     """Cached step results to avoid redundant sandbox executions."""
 
@@ -883,7 +938,7 @@ class WorkflowVersion(Base):
 
 
 class AuditEvent(Base):
-    """Tamper-evident audit log entry with SHA-256 hash chain."""
+    """Audit log entry in a SHA-256 hash chain (what it proves: engine/audit.py)."""
 
     __tablename__ = "audit_events"
     __table_args__ = (
@@ -911,6 +966,44 @@ class AuditEvent(Base):
     )
 
     run: Mapped[Run | None] = relationship(foreign_keys=[run_id])
+
+
+class AuditCheckpoint(Base):
+    """A seal over an audit chain at a point in time (design 049).
+
+    Every checkpoint links to the previous one through ``prev_checkpoint_hash``
+    in a single instance-level sequence (``seq``), so removing a run's
+    checkpoint - or the run itself - leaves a gap in the sequence. ``run_id``
+    is deliberately a plain string without a foreign key: deleting a run must
+    not cascade into, or null out, the evidence that it existed.
+    ``sealed_at`` is stored as the exact ISO string that was hashed.
+    """
+
+    __tablename__ = "audit_checkpoints"
+    __table_args__ = (
+        Index("ix_audit_checkpoints_run_id", "run_id"),
+        Index("ix_audit_checkpoints_scope", "scope"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, unique=True)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    tenant_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reason: Mapped[str] = mapped_column(String(100), nullable=False)
+    event_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    head_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    prev_checkpoint_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    checkpoint_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    sealed_at: Mapped[str] = mapped_column(String(40), nullable=False)
+    signature_alg: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    signature_key_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    signature: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # "none" (no sink configured), "pending", "anchored", "unanchored"
+    anchor_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="none", server_default="none"
+    )
+    anchors: Mapped[dict | None] = mapped_column(JSONB_PG, nullable=True)
 
 
 class HubSubmission(Base):

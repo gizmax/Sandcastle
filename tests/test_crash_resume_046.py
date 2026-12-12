@@ -546,8 +546,8 @@ async def test_in_flight_claim_fails_the_step_rather_than_re_firing(
 # ---------------------------------------------------------------------------
 
 
-def test_alembic_head_is_023_and_single():
-    """023 is the head, and there is exactly one.
+def test_alembic_head_is_025_and_single():
+    """025 (0.49 audit checkpoints, on 024 resume journal) is the head, and there is one.
 
     This repo has already had a three-way collision at 019. Two workstreams are
     building off this branch in parallel, so the guard is not theoretical.
@@ -562,7 +562,7 @@ def test_alembic_head_is_023_and_single():
     config.set_main_option("script_location", str(root / "alembic"))
     heads = ScriptDirectory.from_config(config).get_heads()
 
-    assert list(heads) == ["023"], f"expected a single head 023, got {heads}"
+    assert list(heads) == ["025"], f"expected a single head 025, got {heads}"
 
 
 def test_recovery_attempts_column_matches_the_model():

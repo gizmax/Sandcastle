@@ -1090,8 +1090,8 @@ class TestFieldPreservation:
         fields = dc.fields(StepDefinition)
         # If someone adds a field, this test reminds them to check
         # all places that construct StepDefinitions
-        assert len(fields) == 58, (
-            f"StepDefinition has {len(fields)} fields (expected 58). "
+        assert len(fields) == 59, (
+            f"StepDefinition has {len(fields)} fields (expected 59). "
             "If you added a new field, verify all dataclasses.replace() "
             "callers handle it correctly."
         )

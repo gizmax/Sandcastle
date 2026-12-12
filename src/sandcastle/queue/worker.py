@@ -135,11 +135,19 @@ async def run_workflow_job(
             return {"run_id": run_id, "status": run.status.value}
         run.status = RunStatus.RUNNING
         run.started_at = datetime.now(timezone.utc)
+        # The first beat; _beat_heartbeat keeps it fresh. Equal to started_at
+        # so the sweep can tell this beat from one left by an earlier attempt.
+        run.heartbeat_at = run.started_at
+        # A crash-resume (recovery_attempts > 0) replays the live steps that
+        # completed before the crash from the resume journal.
+        resume_journal_reads = _as_int(run.recovery_attempts, 0) > 0
         callback_url = run.callback_url
         # Use budget from DB if not passed explicitly
         if max_cost_usd is None and run.max_cost_usd:
             max_cost_usd = run.max_cost_usd
         await session.commit()
+
+    heartbeat = _start_heartbeat(run_uuid)
 
     try:
         workflow = parse_yaml_string(workflow_yaml)
@@ -166,7 +174,9 @@ async def run_workflow_job(
             # row rather than added to the job signature, so jobs enqueued by
             # an older API version keep deserializing.
             effect_scope_id=str(run.effect_scope_id) if run.effect_scope_id else None,
+            resume_journal_reads=resume_journal_reads,
         )
+        heartbeat.cancel()
 
         # Map result status to RunStatus
         status_map = {
@@ -273,6 +283,7 @@ async def run_workflow_job(
         return {"run_id": run_id, "status": result.status}
 
     except Exception as e:
+        heartbeat.cancel()
         logger.error(f"Run {run_id} failed: {e}")
         async with async_session() as session:
             run = await session.get(Run, run_uuid)
@@ -383,6 +394,54 @@ def _as_int(value: Any, default: int) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+async def _beat_heartbeat(run_uuid: Any, interval: float) -> None:
+    """Stamp ``runs.heartbeat_at`` every *interval* seconds while RUNNING.
+
+    Stops by itself once the run leaves RUNNING (the UPDATE matches nothing),
+    and is cancelled with the job that started it. A failed write is retried
+    next beat: a missed beat only matters once it is many beats stale.
+    """
+    from sqlalchemy import update
+
+    from sandcastle.models.db import Run, RunStatus, async_session
+
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            async with async_session() as session:
+                result = await session.execute(
+                    update(Run)
+                    .where(Run.id == run_uuid, Run.status == RunStatus.RUNNING)
+                    .values(heartbeat_at=datetime.now(timezone.utc))
+                )
+                await session.commit()
+            if not result.rowcount:
+                return
+        except Exception as exc:  # noqa: BLE001 - never let a beat kill the job
+            logger.debug("Heartbeat for run %s failed: %s", run_uuid, exc)
+
+
+def _start_heartbeat(run_uuid: Any) -> asyncio.Task | asyncio.Future:
+    """Start the heartbeat for a job; tied to the job's task so it cannot outlive it."""
+    try:
+        interval = float(settings.run_heartbeat_seconds)
+    except (TypeError, ValueError):
+        interval = 30.0
+    if interval <= 0:
+        done: asyncio.Future = asyncio.get_running_loop().create_future()
+        done.cancel()
+        return done
+    task = asyncio.create_task(
+        _beat_heartbeat(run_uuid, interval), name=f"heartbeat-{run_uuid}"
+    )
+    # A job cancelled mid-flight (arq timeout, shutdown) skips both of
+    # run_workflow_job's own cancel() calls; this one still fires.
+    job = asyncio.current_task()
+    if job is not None:
+        job.add_done_callback(lambda _job: task.cancel())
+    return task
 
 
 @dataclass
@@ -542,6 +601,7 @@ async def _requeue_stuck_run(run: _StuckRun, attempt: int) -> bool:
                 recovery_attempts=attempt,
                 effect_scope_id=scope_id,
                 started_at=None,
+                heartbeat_at=None,
                 completed_at=None,
                 error=None,
             )
@@ -582,9 +642,24 @@ async def _recover_stuck_runs() -> None:
 
     Finds runs that have been RUNNING for longer than twice the job timeout -
     arq kills a job at the timeout, so anything past twice it has no worker -
-    and puts them back on the queue instead of burying them. QUEUED jobs can
-    legitimately remain in Redis during a backlog, so they are left for the
-    queue to deliver. Called during worker startup.
+    or whose worker heartbeat (``runs.heartbeat_at``, written since 0.49) is
+    older than ``settings.run_heartbeat_stale_seconds``, and puts them back on
+    the queue instead of burying them. QUEUED jobs can legitimately remain in
+    Redis during a backlog, so they are left for the queue to deliver. Called
+    at worker startup and, since 0.49, every ``stuck_run_sweep_seconds`` by an
+    arq cron job (``recover_stuck_runs_job``), so a run whose worker died while
+    the others kept running is found without waiting for a restart. Several
+    workers sweeping at once is safe: each requeue is a compare-and-swap.
+
+    A heartbeat is trusted only when it is no older than ``started_at``: a
+    run picked up by a pre-0.49 worker keeps the beat a previous attempt left,
+    which must not make a live run look dead.
+
+    **Determinism (0.49).** Completed live steps (an http GET, ``code``,
+    ``classify``...) replay their recorded results from the resume journal
+    (engine/resume_journal.py) instead of re-asking the world, so the effects
+    downstream of them resolve the same request and the ledger recognises
+    them. Without that, a GET answering differently re-fired the POST after it.
 
     **Replay, not rewind.** The requeued run executes from its first step in
     the same effect scope. Every step whose effect already committed comes back
@@ -606,9 +681,9 @@ async def _recover_stuck_runs() -> None:
     sibling paused the run never reaches a checkpoint but does leave a ledger
     claim. Skipping would buy nothing and cost two bugs.
 
-    The price of replaying from the top is wall-clock, not money: pure steps
-    (``transform``, ``code``, ``condition``) are ``replay: live`` by design and
-    do run again.
+    The price of replaying from the top is wall-clock, not money: composites
+    and ``condition`` re-execute, and the steps under them replay from the
+    ledger or the journal.
 
     **Bounds.** ``settings.max_recovery_attempts`` caps the requeues per run,
     counted in a column so a run that kills the worker counting it still runs
@@ -621,21 +696,33 @@ async def _recover_stuck_runs() -> None:
     """
     from datetime import timedelta
 
-    from sqlalchemy import select
+    from sqlalchemy import and_, or_, select
 
     from sandcastle.models.db import Run, RunStatus, async_session
 
     timeout_seconds = int(os.environ.get("SANDCASTLE_WORKER_JOB_TIMEOUT", "600"))
     threshold = timedelta(seconds=2 * timeout_seconds)
-    cutoff = datetime.now(timezone.utc) - threshold
+    now = datetime.now(timezone.utc)
+    cutoff = now - threshold
+    dead = Run.started_at <= cutoff
+    stale_seconds = _as_int(settings.run_heartbeat_stale_seconds, 300)
+    if stale_seconds > 0:
+        dead = or_(
+            dead,
+            and_(
+                Run.heartbeat_at.isnot(None),
+                Run.heartbeat_at >= Run.started_at,
+                Run.heartbeat_at <= now - timedelta(seconds=stale_seconds),
+            ),
+        )
 
     try:
         async with async_session() as session:
-            # Find runs stuck in RUNNING that started before the cutoff
+            # Find runs stuck in RUNNING with no live worker behind them
             stmt_running = select(Run).where(
                 Run.status == RunStatus.RUNNING,
                 Run.started_at.isnot(None),
-                Run.started_at <= cutoff,
+                dead,
             )
             result = await session.execute(stmt_running)
             stuck = [
@@ -652,7 +739,7 @@ async def _recover_stuck_runs() -> None:
                 for run in result.scalars().all()
             ]
     except Exception as e:
-        logger.error("Failed to recover stuck runs on startup: %s", e)
+        logger.error("Failed to sweep for stuck runs: %s", e)
         return
 
     if not stuck:
@@ -695,11 +782,54 @@ async def _recover_stuck_runs() -> None:
 
     if requeued or failed:
         logger.warning(
-            "Stuck run sweep (threshold=%ds): %d requeued, %d failed",
+            "Stuck run sweep (threshold=%ds, heartbeat stale after %ds): "
+            "%d requeued, %d failed",
             2 * timeout_seconds,
+            stale_seconds,
             requeued,
             failed,
         )
+
+
+async def recover_stuck_runs_job(ctx: dict) -> None:
+    """arq cron entry point: the periodic stuck-run sweep (0.49).
+
+    Before 0.49 the sweep ran only in ``startup``, so a run whose worker died
+    while the other workers stayed up sat in RUNNING until one of them was
+    restarted. Concurrent sweeps from several workers are safe - see
+    ``_requeue_stuck_run`` - and arq's ``unique`` cron ids mean usually only
+    one worker sweeps per tick anyway.
+    """
+    await _recover_stuck_runs()
+
+
+def _sweep_cron_kwargs(seconds: Any) -> dict | None:
+    """arq ``cron`` time fields for a sweep every *seconds*, or None for off.
+
+    arq cron matches wall-clock fields rather than taking an interval, so an
+    interval under a minute becomes a set of seconds (exact when it divides
+    60) and anything longer is rounded to whole minutes.
+    """
+    interval = _as_int(seconds, 60)
+    if interval <= 0:
+        return None
+    if interval < 60:
+        return {"second": set(range(0, 60, interval))}
+    minutes = max(1, round(interval / 60))
+    if minutes == 1:
+        return {"second": {0}}
+    if minutes >= 60:
+        return {"minute": {0}, "second": {0}}
+    return {"minute": set(range(0, 60, minutes)), "second": {0}}
+
+
+def _cron_jobs() -> list:
+    from arq.cron import cron
+
+    kwargs = _sweep_cron_kwargs(settings.stuck_run_sweep_seconds)
+    if kwargs is None:
+        return []
+    return [cron(recover_stuck_runs_job, run_at_startup=False, unique=True, **kwargs)]
 
 
 async def _recover_stuck_evolutions() -> None:
@@ -789,6 +919,12 @@ async def startup(ctx: dict) -> None:
         await prune_expired_effects()
     except Exception as e:  # noqa: BLE001 - startup must not die on a prune
         logger.warning("Could not prune the step effect ledger: %s", e)
+    try:
+        from sandcastle.engine.resume_journal import prune_expired_journal
+
+        await prune_expired_journal()
+    except Exception as e:  # noqa: BLE001 - startup must not die on a prune
+        logger.warning("Could not prune the resume journal: %s", e)
 
 
 async def shutdown(ctx: dict) -> None:
@@ -808,6 +944,8 @@ class WorkerSettings:
         run_workflow_job,
         func(run_evolution_job, timeout=settings.evolution_job_timeout),
     ]
+    # The stuck-run sweep, every settings.stuck_run_sweep_seconds (0 = off).
+    cron_jobs = _cron_jobs()
     on_startup = startup
     on_shutdown = shutdown
     max_jobs = int(os.environ.get("SANDCASTLE_WORKER_MAX_JOBS", "10"))

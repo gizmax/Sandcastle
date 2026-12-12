@@ -52,6 +52,14 @@ leave everything else on `default_model`.
 
 Every step has `id`, `type`, optional `depends_on: [...]`, optional `model:`, optional
 `retry: { max_attempts, backoff: exponential|fixed, on_failure: skip|abort|fallback }`.
+Steps that spend money (standard, llm, classify, browser, computer-use, agent,
+managed-agent, acp, openclaw, report, http, tool, notify) take an optional
+`max_cost_usd: 0.50`: a cap summed over all retries of that step. Agent steps
+(standard) get the smaller of it and the run budget left as the runner's cap and stop
+between turns (can go over by one turn); other types are checked after each call
+(can go over by one call). Over the cap = failed, never retried, no fallback. No paid
+call starts once the step cap or run budget is used up. See
+docs/design/049-budget-enforcement.md for how hard each path is.
 
 - standard / llm: `prompt: |` (+ optional `output_schema`, `parallel_over: "steps.X.output"`).
 - http: `http_config: { url, method, headers: {}, body, auth, value_map }`. `auth` e.g.
@@ -105,7 +113,12 @@ Every step has `id`, `type`, optional `depends_on: [...]`, optional `model:`, op
   (escaped, so a judge cannot inject templates), bounded by `max_rounds` (hard cap 5),
   `max_cost_usd`, the run budget, and a depth guard. The step output is an EVIDENCE PACK
   - target digest, every check result, each judge's verdict/reason/model/cost, and the
-  round number - and the same pack is written to the audit chain as `step.accept`.
+  round number - and the same pack is written to the audit chain as `step.accept`, after
+  which the run's chain is sealed with a checkpoint. The audit chain alone is unkeyed and
+  lives in the database, so it does not detect an insider with DB write access; signed
+  checkpoints (SANDCASTLE_AUDIT_SIGNING_KEY, Ed25519) and anchors outside the DB
+  (AUDIT_ANCHOR_SINKS=file,webhook, or the `audit_checkpoint` receipt in run responses)
+  do. Verify with `sandcastle audit verify <run-id>` / `sandcastle audit checkpoints`.
 - condition: `condition_config: { expression: "{steps.X.output.fail_count} > 0",
   then: [ids], else: [ids] }`.
 - transform: `transform_config: { template: '<JSON/Jinja with {steps.X.output}>' }`.
@@ -127,7 +140,8 @@ Every step has `id`, `type`, optional `depends_on: [...]`, optional `model:`, op
   Drives an external agent harness over the Agent Client Protocol (stdio JSON-RPC,
   protocol version 1). Requires an admin-trusted run and `cwd` inside
   SANDCASTLE_ACP_ALLOWED_ROOTS. The harness bills its own credentials, so `max_cost_usd`
-  is ADVISORY here - use `timeout`/`idle_timeout` as the real limit. ALWAYS pair an acp
+  is ADVISORY here (checked only after the turn, against the cost the harness reports or
+  `cost_per_call`) - use `timeout`/`idle_timeout` as the real limit. ALWAYS pair an acp
   step with deterministic verification (a `code` step running `git diff`) plus a review:
   `stopReason: end_turn` means the turn ended, not that the task was done.
 

@@ -497,6 +497,10 @@ class RunStatusResponse(BaseModel):
     # chain signature that verifies; audit_chain_head is the hash-chain head.
     signed: bool = False
     audit_chain_head: str | None = None
+    # Latest audit checkpoint for the run (design 049): head hash, event count,
+    # checkpoint hash, signature (or null when unsigned) and anchor_status. A
+    # client that stores this receipt can later prove the run was not rewritten.
+    audit_checkpoint: dict[str, Any] | None = None
 
 
 class StepStatusResponse(BaseModel):
@@ -1223,6 +1227,18 @@ class AuditVerifyResponse(BaseModel):
     valid: bool
     chain_length: int = Field(..., ge=0)
     broken_at: dict[str, Any] | None = None
+    # Checkpoint/anchor verification (design 049): "intact_anchored",
+    # "intact_unanchored" (protects only against parties without DB write
+    # access) or "mismatch"; ``report`` carries checkpoints, signature status,
+    # anchors checked, problems and notes.
+    status: str | None = None
+    report: dict[str, Any] | None = None
+
+
+class AuditReceiptVerifyRequest(BaseModel):
+    """Checkpoint receipts a client kept, to verify a run against."""
+
+    receipts: list[dict[str, Any]] = Field(default_factory=list, max_length=1000)
 
 
 class SilentSuccessFindingResponse(BaseModel):

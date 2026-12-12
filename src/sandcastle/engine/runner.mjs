@@ -55,7 +55,17 @@ const _stepTemp = process.env.STEP_TEMPERATURE
     : 0.2;
 if (Number.isFinite(_stepTemp)) options.temperature = _stepTemp;
 if (request.output_format) options.outputFormat = request.output_format;
-if (request.max_budget_usd) options.maxBudgetUsd = request.max_budget_usd;
+// Cost cap set by the executor (the smaller of the step's max_cost_usd and what
+// remains of the run budget). The SDK enforces it between turns with its own
+// price table and ends with an `error_max_budget_usd` result. Anything that is
+// not a finite positive number means "no cap".
+const rawBudget = Number(request.max_budget_usd);
+const maxBudgetUsd = (request.max_budget_usd !== null
+    && request.max_budget_usd !== undefined
+    && Number.isFinite(rawBudget) && rawBudget > 0)
+    ? rawBudget
+    : null;
+if (maxBudgetUsd !== null) options.maxBudgetUsd = maxBudgetUsd;
 if (request.timeout) options.timeoutMs = request.timeout * 1000;
 
 // --- Pricing helpers ---
@@ -139,6 +149,10 @@ try {
                 input_tokens: totalInputTokens,
                 output_tokens: totalOutputTokens,
             };
+            if (message.subtype === "error_max_budget_usd") {
+                patched.budget_exceeded = true;
+                patched.budget_cap_usd = maxBudgetUsd;
+            }
             emit(patched);
         } else {
             emit(message);

@@ -1025,7 +1025,9 @@ class TestParallelExecution:
     @pytest.mark.asyncio
     async def test_independent_steps_run_concurrently(self):
         """Nezávislé kroky ve stejném stage musí běžet paralelně."""
-        DELAY = 0.05
+        # Long enough that the fixed per-run overhead cannot be mistaken for
+        # sequential execution on a loaded machine.
+        DELAY = 0.25
         start_times = []
         end_times = []
 

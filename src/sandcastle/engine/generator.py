@@ -340,7 +340,8 @@ permission_rules: ordered [{kind, decision}], first match wins.
 filesystem: "none" (default) | "read" | "readwrite".
 output_format: "text" (default) | "json" | "full".
 The external harness bills its own credentials, so max_cost_usd is advisory
-for acp steps - use timeout and idle_timeout as the real limits.
+for acp steps: it is checked only after the turn ends, against the cost the
+harness reports (or cost_per_call) - use timeout and idle_timeout as the real limits.
 ALWAYS follow an acp step with a deterministic verification step (type: code
 running git diff, or an llm review): "the agent finished" is not "the task
 was done".
@@ -464,6 +465,11 @@ steps:
 Steps can include these optional fields for resilience and memory:
 
 - retry: {max_attempts: 3, backoff: exponential} - automatic retry on failure
+- max_cost_usd: 0.50 - cost cap for this step in USD, summed over its retries
+  (steps that spend money only: standard, llm, classify, browser, agent, acp, ...).
+  An agent step is stopped between turns when it reaches the cap (it can go over
+  by one turn); an llm step is checked after its one call. Over the cap = failed,
+  not retried. The run budget applies on top.
 - memory: {read: true, write: true} - agent memory (persists across runs)
 
 ## Optional Self-Describing Metadata (recommended for production workflows)

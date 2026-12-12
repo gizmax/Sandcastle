@@ -238,6 +238,11 @@ async def dispatch_webhook(
         "error": error,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    # The run's latest audit checkpoint (design 049): a receiver that stores it
+    # holds an anchor outside Sandcastle's database.
+    receipt = await _audit_checkpoint_for(run_id)
+    if receipt is not None:
+        payload["audit_checkpoint"] = receipt
 
     body = _truncate_payload(payload, outputs, run_id)
 
@@ -310,6 +315,19 @@ async def dispatch_webhook(
         f"{event} for run {run_id} to {url}"
     )
     return False
+
+
+async def _audit_checkpoint_for(run_id: str) -> dict[str, Any] | None:
+    """Latest audit checkpoint receipt for *run_id*; never fails a delivery."""
+    if not getattr(settings, "audit_checkpoints_enabled", False):
+        return None
+    try:
+        from sandcastle.engine.audit_anchor import get_run_receipt
+
+        return await get_run_receipt(run_id)
+    except Exception as exc:
+        logger.debug("No audit checkpoint for webhook of run %s: %s", run_id, exc)
+        return None
 
 
 def _sign_payload(body: str, secret: str) -> str:
