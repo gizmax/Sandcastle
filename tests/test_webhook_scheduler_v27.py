@@ -1203,9 +1203,13 @@ class TestJobRetryWithBackoff:
     async def test_exponential_backoff_delays(self):
         """Retry delays follow exponential backoff: 2, 4, 8, ..."""
         sleep_delays = []
+        this_task = asyncio.current_task()
 
         async def capture_sleep(delay):
-            sleep_delays.append(delay)
+            # asyncio.sleep is patched process-wide, so a background task left
+            # running by an earlier test would be counted too.
+            if asyncio.current_task() is this_task:
+                sleep_delays.append(delay)
 
         p1, p2 = _make_dispatch_patches()
         mock_client = _make_mock_client(
