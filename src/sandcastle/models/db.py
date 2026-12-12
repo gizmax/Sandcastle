@@ -649,7 +649,9 @@ class StepJournal(Base):
     step_type: Mapped[str] = mapped_column(String(50), nullable=False)
     parallel_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     iteration_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    occurrence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    occurrence: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     # {"output", "policy_outputs", "cost_usd", "model"} - output is PII-scrubbed
     # exactly as the run_steps row is when a privacy router applies to outputs.
     result_data: Mapped[dict | None] = mapped_column(JSONB_PG, nullable=True)
